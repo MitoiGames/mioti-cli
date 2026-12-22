@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import webbrowser
 from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 GIB = 1 << 30
 PREFIX = "/builds/local/demo/"
 
@@ -384,7 +384,7 @@ main{{max-width:{width}px;margin:auto}}iframe{{width:100%;aspect-ratio:{width}/{
 <main><p>MIOTI / Local preview &nbsp; {width} &times; {height} &nbsp; <span id="who"></span></p>
 <iframe title="Game" sandbox="{SANDBOX}" allow="{ALLOW}" referrerpolicy="no-referrer"
 src="http://{game.host}{PREFIX}index.html"></iframe>
-<p id="invite" hidden><a></a></p>
+<p id="invite" hidden><a></a></p><p id="mode"></p>
 <p>Signed in as a local test player. Saves, scores and rooms last until you stop the server with Ctrl+C.
 Open <code>?player=2</code> in another tab to play as someone else.</p></main>
 <script>document.getElementById('who').textContent = 'Player ' + (new URLSearchParams(location.search).get('player') || '1');
@@ -433,6 +433,8 @@ ROOM_SECONDS = 7200
 ROOM_MESSAGE_BYTES = 16000
 ROOM_MESSAGES_PER_MINUTE = 120
 TICKETS_PER_MINUTE = 12
+INPUT_MODES = ("kbm", "gamepad", "touch")
+INPUT_MODES_PER_SECOND = 4
 
 
 def nonce():
@@ -464,6 +466,7 @@ class LocalPlatform:
         self.lock = threading.RLock()
         self.saves, self.boards, self.multiplayer = {}, {}, set()
         self.invites, self.tickets, self.ticket_times = {}, {}, {}
+        self.hosting, self.mode_times = {}, {}
         self.rooms, self.conns = {}, {}
 
     # -- Bridge requests, as the Play Shell answers them --
@@ -507,7 +510,27 @@ class LocalPlatform:
                 raise BridgeError("invalid", "Invalid request.")
             if code and not playing:
                 raise BridgeError("invalid", "Start multiplayer first.")
+            self.hosting[session] = code
             return {"code": code}
+        if kind in ("multiplayer.share", "multiplayer.inviteLink"):
+            if p:
+                raise BridgeError("invalid", "Invalid request.")
+            hosting = playing and self.hosting.get(session)
+            if kind == "multiplayer.share":
+                if not hosting:
+                    raise BridgeError("invalid", "Host a room first.")
+                return None
+            # MIOTI's links are https://. A preview has none to share: the page shows a local link.
+            return {"url": None}
+        if kind == "input.mode":
+            if list(p) != ["mode"] or p["mode"] not in INPUT_MODES:
+                raise BridgeError("invalid", "Invalid request.")
+            now = self.clock()
+            times = [t for t in self.mode_times.get(session, []) if now - t < 1]
+            if len(times) >= INPUT_MODES_PER_SECOND:
+                raise BridgeError("rate_limited", "Too many input mode changes.")
+            self.mode_times[session] = times + [now]
+            return None
         saves = self.saves.setdefault(player, {})
         if kind in ("save", "load", "delete"):
             slot = p.get("slot")
@@ -677,7 +700,8 @@ class LocalPlatform:
             seat = {"id": "host" if create else nonce()[:12], "owner": player, "room": key}
             seats.append(seat)
         secret = nonce()
-        seat.update(secret=digest(secret), conn=conn, until=None, directFirst=m.get("directFirst") is True)
+        seat.update(secret=digest(secret), conn=conn, until=None, directFirst=m.get("directFirst") is True,
+                    name=f"Player {player}")
         state["seat"] = seat
         state["send"]({"type": "room", "code": key, "room": key, "id": seat["id"], "host": seat["id"] == "host",
                        "resume": secret, "locked": room["locked"]})
@@ -695,6 +719,14 @@ class LocalPlatform:
                     notify(guest)
         elif host.get("conn"):
             notify(seat)
+        self._roster(room)
+
+    def _roster(self, room):
+        """Tells every connected member who is in the room, as MIOTI's room service does."""
+        present = [s for s in room["seats"] if s.get("conn") in self.conns]
+        message = {"type": "roster", "seats": [{"id": s["id"], "name": s["name"]} for s in present]}
+        for seat in present:
+            self._post(seat, message)
 
     def _active(self, conn, state, m):
         seat = state["seat"]
@@ -747,6 +779,8 @@ class LocalPlatform:
         elif room["seats"] and room["seats"][0].get("conn"):
             self._post(room["seats"][0], {"type": "left", "id": seat["id"]})
         self._live(room)
+        if not (seat["id"] == "host" and hold == 0):
+            self._roster(room)
 
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -871,6 +905,14 @@ addEventListener('message', async e => {
     reply = await r.json();
   } catch { reply = {error: {code: 'unavailable', message: 'The preview server stopped.'}}; }
   if (reply.error) return post({mioti: 1, id: m.id, ok: false, error: reply.error});
+  if (m.type === 'ready' && reply.ok) reply.ok.input = {touch: navigator.maxTouchPoints > 0,
+    pointer: matchMedia('(pointer: coarse)').matches ? 'coarse' : 'fine',
+    gamepads: Math.min(navigator.getGamepads ? navigator.getGamepads().filter(Boolean).length : 0, 16)};
+  if (m.type === 'multiplayer.share' && reply.ok !== undefined) {
+    if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+    invite.querySelector('a').focus();
+  }
+  if (m.type === 'input.mode' && reply.ok !== undefined) document.getElementById('mode').textContent = 'Input: ' + m.payload.mode;
   const payload = dec(reply.ok);
   post({mioti: 1, id: m.id, ok: true, payload}, payload && payload.data instanceof ArrayBuffer ? [payload.data] : []);
   if (m.type === 'multiplayer.invite' && m.payload && 'code' in m.payload) {

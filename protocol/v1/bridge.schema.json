@@ -8,6 +8,9 @@
       "enum": [
         "multiplayer.invite",
         "multiplayer.config",
+        "multiplayer.share",
+        "multiplayer.inviteLink",
+        "input.mode",
         "ready",
         "player",
         "save",
@@ -79,6 +82,54 @@
             "properties": {
               "payload": {
                 "$ref": "#/$defs/payload.multiplayer.config"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "multiplayer.share"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.multiplayer.share"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "multiplayer.inviteLink"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.multiplayer.inviteLink"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "input.mode"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.input.mode"
               }
             }
           }
@@ -243,6 +294,29 @@
       },
       "additionalProperties": false
     },
+    "payload.multiplayer.share": {
+      "description": "Opens the Play Shell's Invite panel (link and QR code) for the room the game is hosting, leaving fullscreen first. Needs `multiplayer.invite` with a code first; `invalid` otherwise. The game can't pass a link. Since revision 1.2.0.",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "payload.multiplayer.inviteLink": {
+      "description": "Asks for the invite link of the room the game is hosting, built by the shell from the room code, for the game to copy or show. Since revision 1.2.0.",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "payload.input.mode": {
+      "description": "Tells the shell what the player is using. The shell fades its own fullscreen controls for `gamepad` and `touch`. At most four a second; more get `rate_limited`. Since revision 1.2.0.",
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/inputMode"
+        }
+      },
+      "additionalProperties": false
+    },
     "payload.ready": {
       "type": "object"
     },
@@ -389,6 +463,43 @@
         }
       }
     },
+    "inputMode": {
+      "description": "What the player is using right now.",
+      "enum": [
+        "kbm",
+        "gamepad",
+        "touch"
+      ]
+    },
+    "inputHint": {
+      "description": "What the shell knows about the device before the game reads any input. Since revision 1.2.0; older shells leave it out.",
+      "type": "object",
+      "required": [
+        "touch",
+        "pointer",
+        "gamepads"
+      ],
+      "properties": {
+        "touch": {
+          "description": "The screen takes touch.",
+          "type": "boolean"
+        },
+        "pointer": {
+          "description": "The primary pointer, from `(pointer: coarse)`.",
+          "enum": [
+            "coarse",
+            "fine"
+          ]
+        },
+        "gamepads": {
+          "description": "Gamepads connected now.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16
+        }
+      },
+      "additionalProperties": false
+    },
     "result.multiplayer.invite": {
       "type": "object",
       "required": [
@@ -431,6 +542,33 @@
         }
       }
     },
+    "result.multiplayer.share": {
+      "type": "null"
+    },
+    "result.multiplayer.inviteLink": {
+      "type": "object",
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "url": {
+          "description": "`null` when the game isn't hosting a room.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^https://",
+              "maxLength": 2048
+            }
+          ]
+        }
+      }
+    },
+    "result.input.mode": {
+      "type": "null"
+    },
     "result.ready": {
       "type": "object",
       "required": [
@@ -455,6 +593,9 @@
               "$ref": "#/$defs/playerInfo"
             }
           ]
+        },
+        "input": {
+          "$ref": "#/$defs/inputHint"
         }
       }
     },

@@ -17,7 +17,7 @@ against `SHA256SUMS`, and run it with `python3 mioti.py …` (`py -3 mioti.py �
 the `mioti` command from the release's source:
 
 ```sh
-pipx install git+https://github.com/MitoiGames/mioti-cli@v0.3.0
+pipx install git+https://github.com/MitoiGames/mioti-cli@v0.4.0
 ```
 
 ## What a game ZIP holds
@@ -79,9 +79,14 @@ To test multiplayer, open more players:
 mioti preview My-Game-v1.zip --players 2
 ```
 
-That opens one tab per player (up to 6), each signed in as a different player. Host in one and join
+That opens one tab per player (up to 6), each signed in as a different player ("Player 1",
+"Player 2"…), and rooms send the same roster of names as MIOTI's. Host in one and join
 with the room code in another. When a game shows its Invite button, the page shows a link that opens
 the room as the next player. You can also open `?player=3` by hand.
+
+`share()` moves focus to that link. `inviteLink()` answers `null` in a preview, since MIOTI's links
+are `https://` and a preview has none to share. The page shows the last `setInputMode` value, and
+`ready()` includes the same device hint as the Play Shell.
 
 - Use `./assets/boat.png`, not `/assets/boat.png`, and match capitalisation. Check the browser's
   console and network panel for missing files and blocked requests.

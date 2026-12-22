@@ -3,6 +3,13 @@
 This project follows [semantic versioning](https://semver.org). Versions continue from the MIOTI
 upload kit, which was 0.2.0.
 
+## 0.4.0
+
+- `preview` follows protocol schema revision 1.2.0 (`@mioti/sdk` 0.3.0): rooms send a roster of
+  each connected player's name, and the local Play Shell answers `multiplayer.share`,
+  `multiplayer.inviteLink` (`null` in a preview), `input.mode` (four a second) and adds the device
+  hint to `ready`.
+
 ## 0.3.0
 
 - `preview` answers the SDK like the Play Shell: a signed-in local player, saves, scores,
