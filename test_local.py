@@ -132,6 +132,22 @@ class BridgeTests(unittest.TestCase):
         self.clock.now += 61
         self.assertEqual(self.ask("multiplayer.config", {"version": 1})[0], "ok")
 
+    def test_share_invite_link_and_input_mode(self):
+        self.assertEqual(self.ask("multiplayer.share", {})[1]["code"], "invalid")
+        self.ask("multiplayer.config", {"version": 1})
+        self.assertEqual(self.ask("multiplayer.share", {})[1]["code"], "invalid")
+        self.ask("multiplayer.invite", {"code": "ABCDEFG"})
+        self.assertEqual(self.ask("multiplayer.share", {}), ("ok", None))
+        self.assertEqual(self.ask("multiplayer.share", {"url": "x"})[1]["code"], "invalid")
+        self.assertEqual(self.ask("multiplayer.inviteLink", {}), ("ok", {"url": None}))
+        for mode in ("kbm", "gamepad", "touch", "kbm"):
+            self.assertEqual(self.ask("input.mode", {"mode": mode}), ("ok", None))
+        self.assertEqual(self.ask("input.mode", {"mode": "kbm"})[1]["code"], "rate_limited")
+        self.clock.now += 1
+        self.assertEqual(self.ask("input.mode", {"mode": "touch"}), ("ok", None))
+        self.assertEqual(self.ask("input.mode", {"mode": "mouse"})[1]["code"], "invalid")
+        self.assertEqual(self.ask("input.mode", {})[1]["code"], "invalid")
+
     def test_unknown_request(self):
         self.assertEqual(self.ask("teleport", {})[1]["code"], "invalid")
 
@@ -160,7 +176,13 @@ class Peer:
         return self.open
 
     def last(self):
-        return self.inbox[-1]
+        """The last message that isn't a roster."""
+        return [m for m in self.inbox if m["type"] != "roster"][-1]
+
+    def roster(self):
+        """The last roster, as (id, name) pairs."""
+        seats = [m for m in self.inbox if m["type"] == "roster"][-1]["seats"]
+        return [(s["id"], s["name"]) for s in seats]
 
 
 class RoomTests(unittest.TestCase):
@@ -265,6 +287,21 @@ class RoomTests(unittest.TestCase):
         self.assertEqual(back.last(), {"type": "closed"})
         self.assertEqual(self.admit(3, code=code).last()["error"], "not_found")
 
+    def test_rosters_on_join_leave_and_drop(self):
+        host = self.admit(1, type="create")
+        code = host.last()["code"]
+        self.assertEqual(host.roster(), [("host", "Player 1")])
+        guest = self.admit(2, code=code)
+        gid = guest.last()["id"]
+        self.assertEqual(guest.roster(), [("host", "Player 1"), (gid, "Player 2")])
+        self.assertEqual(host.roster(), guest.roster())
+        third = self.admit(3, code=code)
+        self.assertEqual(len(host.roster()), 3)
+        self.platform.disconnect(third.conn)
+        self.assertEqual(host.roster(), [("host", "Player 1"), (gid, "Player 2")])
+        guest.send({"type": "leave"})
+        self.assertEqual(host.roster(), [("host", "Player 1")])
+
     def test_a_held_seat_expires(self):
         host = self.admit(1, type="create")
         code = host.last()["code"]
@@ -355,6 +392,7 @@ class ServerTests(unittest.TestCase):
         sock.sendall(self.frame(json.dumps({"type": "create", "ticket": ticket})))
         opcode, payload = self.read(reader)
         self.assertEqual((opcode, json.loads(payload)["type"]), (1, "room"))
+        self.assertEqual(json.loads(self.read(reader)[1]), {"type": "roster", "seats": [{"id": "host", "name": "Player 1"}]})
         sock.sendall(self.frame('{"type":"ping"}'))
         self.assertEqual(json.loads(self.read(reader)[1]), {"type": "pong"})
         sock.sendall(self.frame("nonsense"))

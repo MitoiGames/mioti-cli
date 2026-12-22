@@ -23,6 +23,7 @@
         "pong",
         "left",
         "closed",
+        "roster",
         "error"
       ]
     },
@@ -611,6 +612,18 @@
           "if": {
             "properties": {
               "type": {
+                "const": "roster"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/roster"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "error"
               }
             }
@@ -721,6 +734,37 @@
       "properties": {
         "id": {
           "$ref": "urn:mioti:protocol:v1:defs#/$defs/seatId"
+        }
+      }
+    },
+    "roster": {
+      "description": "To every member, when someone is admitted, leaves or drops: who is in the room now, host first. Only seats with a connection are listed. Since revision 1.2.0; older services never send it.",
+      "type": "object",
+      "required": [
+        "type",
+        "seats"
+      ],
+      "properties": {
+        "seats": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "urn:mioti:protocol:v1:defs#/$defs/seatId"
+              },
+              "name": {
+                "description": "The player's display name, as on leaderboards. Not unique; never an account identifier.",
+                "$ref": "urn:mioti:protocol:v1:defs#/$defs/displayName"
+              }
+            }
+          }
         }
       }
     },
