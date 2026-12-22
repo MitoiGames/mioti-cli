@@ -1,0 +1,629 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mioti:protocol:v1:bridge",
+  "title": "MIOTI protocol 1: bridge messages",
+  "description": "Messages between a game frame (the SDK) and the Play Shell over postMessage. The shell ignores a message whose envelope doesn't match `envelope`, and answers `invalid` to one whose payload doesn't match its type. Fields not listed are ignored unless a payload says otherwise.",
+  "$defs": {
+    "requestType": {
+      "enum": [
+        "multiplayer.invite",
+        "multiplayer.config",
+        "ready",
+        "player",
+        "save",
+        "load",
+        "list",
+        "delete",
+        "score",
+        "leaderboard"
+      ]
+    },
+    "envelope": {
+      "description": "What every request needs before the shell looks at it. A message that fails this gets no reply.",
+      "type": "object",
+      "required": [
+        "mioti",
+        "id",
+        "type"
+      ],
+      "properties": {
+        "mioti": {
+          "const": 1
+        },
+        "id": {
+          "description": "Chosen by the SDK; echoed in the reply.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "type": {
+          "$ref": "#/$defs/requestType"
+        }
+      }
+    },
+    "request": {
+      "description": "A complete request. One that passes `envelope` but fails this is answered with `invalid`.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/envelope"
+        },
+        {
+          "required": [
+            "payload"
+          ]
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "multiplayer.invite"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.multiplayer.invite"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "multiplayer.config"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.multiplayer.config"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "ready"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.ready"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "player"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.player"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "save"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.save"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "load"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.load"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.list"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "delete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.delete"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "score"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.score"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "leaderboard"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.leaderboard"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "payload.multiplayer.invite": {
+      "description": "`{}` reads the code from an invite link the player opened. `{ code }` shows the shell's Invite button for that room, and `{ code: null }` hides it. Requires `multiplayer.config` first. No other field is allowed.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCode"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "payload.multiplayer.config": {
+      "description": "Asks for a room ticket. Signed-in players only: a guest gets `unauthenticated` and the player shows its sign-in prompt. Marks the session unranked. No other field is allowed.",
+      "type": "object",
+      "required": [
+        "version"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "payload.ready": {
+      "type": "object"
+    },
+    "payload.player": {
+      "type": "object"
+    },
+    "payload.save": {
+      "type": "object",
+      "required": [
+        "slot",
+        "data"
+      ],
+      "properties": {
+        "slot": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/slot"
+        },
+        "data": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/saveData"
+        },
+        "expectedVersion": {
+          "description": "Write only if the save is still at this version; otherwise `version_conflict` with `currentVersion`. 0 means the slot must be empty.",
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/saveVersion"
+        }
+      }
+    },
+    "payload.load": {
+      "type": "object",
+      "required": [
+        "slot"
+      ],
+      "properties": {
+        "slot": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/slot"
+        }
+      }
+    },
+    "payload.list": {
+      "type": "object"
+    },
+    "payload.delete": {
+      "type": "object",
+      "required": [
+        "slot"
+      ],
+      "properties": {
+        "slot": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/slot"
+        }
+      }
+    },
+    "payload.score": {
+      "description": "Refused with `unauthenticated` for guests, and with `invalid` once the session has used multiplayer or in a private test.",
+      "type": "object",
+      "required": [
+        "board",
+        "score"
+      ],
+      "properties": {
+        "board": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/board"
+        },
+        "score": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/score"
+        }
+      }
+    },
+    "payload.leaderboard": {
+      "type": "object",
+      "required": [
+        "board",
+        "limit"
+      ],
+      "properties": {
+        "board": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/board"
+        },
+        "limit": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/leaderboardLimit"
+        }
+      }
+    },
+    "playerInfo": {
+      "type": "object",
+      "required": [
+        "displayName"
+      ],
+      "properties": {
+        "displayName": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/displayName"
+        }
+      }
+    },
+    "leaderboardEntry": {
+      "type": "object",
+      "required": [
+        "rank",
+        "displayName",
+        "score",
+        "achievedAt"
+      ],
+      "properties": {
+        "rank": {
+          "description": "Equal scores share a rank.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "displayName": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/displayName"
+        },
+        "score": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/score"
+        },
+        "achievedAt": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/timestamp"
+        }
+      }
+    },
+    "iceServer": {
+      "description": "An RTCIceServer. Relay credentials are short-lived: never log or store them.",
+      "type": "object",
+      "required": [
+        "urls"
+      ],
+      "properties": {
+        "urls": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          ]
+        },
+        "username": {
+          "type": "string"
+        },
+        "credential": {
+          "type": "string"
+        }
+      }
+    },
+    "result.multiplayer.invite": {
+      "type": "object",
+      "required": [
+        "code"
+      ],
+      "properties": {
+        "code": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCode"
+            }
+          ]
+        }
+      }
+    },
+    "result.multiplayer.config": {
+      "type": "object",
+      "required": [
+        "signalingUrl",
+        "ticket",
+        "iceServers"
+      ],
+      "properties": {
+        "signalingUrl": {
+          "description": "`wss://` from MIOTI. Local test servers, such as `mioti preview`, use `ws://` on loopback.",
+          "type": "string",
+          "pattern": "^(wss://|ws://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?/)"
+        },
+        "ticket": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/ticket"
+        },
+        "iceServers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/iceServer"
+          }
+        }
+      }
+    },
+    "result.ready": {
+      "type": "object",
+      "required": [
+        "protocol",
+        "signedIn",
+        "player"
+      ],
+      "properties": {
+        "protocol": {
+          "const": 1
+        },
+        "signedIn": {
+          "type": "boolean"
+        },
+        "player": {
+          "description": "`null` for guests and once the session has used multiplayer.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/playerInfo"
+            }
+          ]
+        }
+      }
+    },
+    "result.player": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/playerInfo"
+        }
+      ]
+    },
+    "result.save": {
+      "$ref": "urn:mioti:protocol:v1:defs#/$defs/saveMeta"
+    },
+    "result.load": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "meta",
+            "data"
+          ],
+          "properties": {
+            "meta": {
+              "$ref": "urn:mioti:protocol:v1:defs#/$defs/saveMeta"
+            },
+            "data": {
+              "description": "The same kind of data that was saved.",
+              "$ref": "urn:mioti:protocol:v1:defs#/$defs/saveData"
+            }
+          }
+        }
+      ]
+    },
+    "result.list": {
+      "type": "array",
+      "maxItems": 5,
+      "items": {
+        "$ref": "urn:mioti:protocol:v1:defs#/$defs/saveMeta"
+      }
+    },
+    "result.delete": {
+      "type": "null"
+    },
+    "result.score": {
+      "type": "object",
+      "required": [
+        "bestScore",
+        "isNewBest"
+      ],
+      "properties": {
+        "bestScore": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/score"
+        },
+        "isNewBest": {
+          "type": "boolean"
+        }
+      }
+    },
+    "result.leaderboard": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "$ref": "#/$defs/leaderboardEntry"
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/bridgeErrorCode"
+        },
+        "message": {
+          "description": "For people. Don't parse it.",
+          "type": "string"
+        },
+        "currentVersion": {
+          "description": "With `version_conflict`: the save's current version.",
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/saveVersion"
+        }
+      }
+    },
+    "response": {
+      "description": "The shell's reply to a request, sent to the game origin only.",
+      "type": "object",
+      "required": [
+        "mioti",
+        "id",
+        "ok"
+      ],
+      "properties": {
+        "mioti": {
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "ok": {
+          "type": "boolean"
+        }
+      },
+      "if": {
+        "properties": {
+          "ok": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "payload"
+        ]
+      },
+      "else": {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    },
+    "init": {
+      "description": "Posted by the shell to the frame every 500 ms, and after each frame load, until the SDK answers.",
+      "type": "object",
+      "required": [
+        "mioti",
+        "type"
+      ],
+      "properties": {
+        "mioti": {
+          "const": 1
+        },
+        "type": {
+          "const": "init"
+        }
+      }
+    },
+    "initAck": {
+      "description": "The SDK's answer to `init`. The SDK sends requests only after the first `init`, to that origin.",
+      "type": "object",
+      "required": [
+        "mioti",
+        "type"
+      ],
+      "properties": {
+        "mioti": {
+          "const": 1
+        },
+        "type": {
+          "const": "init-ack"
+        },
+        "sdk": {
+          "description": "The SDK's version.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}

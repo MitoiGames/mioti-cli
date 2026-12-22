@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 """mioti: check, pack and preview browser game builds for MIOTI Games."""
 import argparse
+import base64
 from bisect import bisect_left
+from datetime import datetime, timezone
 import hashlib
 from html.parser import HTMLParser
 import json
 import re
+import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import stat
 import threading
+import time
 import unicodedata
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
+import webbrowser
 from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 GIB = 1 << 30
 PREFIX = "/builds/local/demo/"
 
@@ -255,15 +260,24 @@ GAME_HEADERS = {
 
 
 class LocalHandler(BaseHTTPRequestHandler):
+    """Serves the game's files on one port, and the preview page, bridge and rooms on the other."""
+
+    def log_message(self, *args):
+        pass
+
     def do_GET(self):
         if self.headers.get("Host") != self.server.host:
             return self.send_error(400)
-        name = unquote(urlsplit(self.path).path)
+        parts = urlsplit(self.path)
+        name = unquote(parts.path)
         if self.server.page is not None:
+            if name == "/rooms":
+                return self.rooms()
             if name != "/":
                 return self.send_error(404)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(self.server.page)
             return
@@ -285,30 +299,588 @@ class LocalHandler(BaseHTTPRequestHandler):
         with self.server.archive.open(entry) as src:
             shutil.copyfileobj(src, self.wfile)
 
+    def do_POST(self):
+        # Only the preview page may call the bridge: not the game, which has its own origin.
+        if (self.server.page is None or self.headers.get("Host") != self.server.host
+                or self.headers.get("Origin") != f"http://{self.server.host}"):
+            return self.send_error(403)
+        parts = urlsplit(self.path)
+        query = dict(parse_qsl(parts.query))
+        session = query.get("session", "")
+        if not re.fullmatch(r"[0-9a-f-]{36}", session):
+            return self.send_error(400)
+        size = int(self.headers.get("Content-Length") or 0)
+        if not 0 <= size <= 8 * 1024 * 1024:
+            return self.send_error(413)
+        body = self.rfile.read(size)
+        if parts.path == "/invite":
+            self.server.platform.invite(session, query.get("code"))
+            return self.reply({})
+        if parts.path != "/bridge" or query.get("player") not in [str(n) for n in range(1, MAX_PLAYERS + 1)]:
+            return self.send_error(404)
+        try:
+            request = json.loads(body)
+            kind, payload = request["type"], decode_bytes(request["payload"])
+        except (ValueError, KeyError, TypeError):
+            return self.reply({"error": {"code": "invalid", "message": "Invalid request."}})
+        outcome, value = self.server.platform.bridge(int(query["player"]), session, kind, payload)
+        self.reply({"ok": encode_bytes(value)} if outcome == "ok" else {"error": value})
 
-def preview(path, width, height):
+    def reply(self, value):
+        data = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def rooms(self):
+        # Like MIOTI's room service, accept sockets only from the game's origin.
+        key = self.headers.get("Sec-WebSocket-Key", "")
+        if (self.headers.get("Origin") != self.server.game_origin
+                or self.headers.get("Upgrade", "").lower() != "websocket" or not key):
+            return self.send_error(403)
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        self.close_connection = True
+        socket = WebSocket(self.rfile, self.wfile)
+        platform, conn = self.server.platform, object()
+        platform.connect(conn, socket.send)
+        try:
+            while True:
+                text = socket.receive()
+                if text is None or not platform.receive(conn, text):
+                    break
+            socket.close()
+        except (EOFError, OSError):
+            pass
+        finally:
+            platform.disconnect(conn)
+
+
+def serve(path, width, height):
+    """Starts the preview's two servers and returns (game, store, platform). Stop with `stop`."""
     require(all(240 <= n <= 3840 for n in (width, height)), "Viewport must be 240–3840 per side")
     assets = check(path)
-    with ZipFile(path) as archive, ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler) as game, \
-            ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler) as store:
-        for server in (game, store):
-            server.host = f"127.0.0.1:{server.server_port}"
-        game.shell = f"http://{store.host}"
-        game.page, game.assets, game.archive = None, assets, archive
-        store.page = f"""<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+    archive = ZipFile(path)
+    game = ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
+    store = ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler)
+    for server in (game, store):
+        server.daemon_threads = True
+        server.host = f"127.0.0.1:{server.server_port}"
+    game.shell = f"http://{store.host}"
+    game.page, game.assets, game.archive = None, assets, archive
+    store.game_origin = f"http://{game.host}"
+    store.platform = LocalPlatform(f"ws://{store.host}/rooms")
+    store.page = f"""<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MIOTI local preview</title><link rel="icon" href="data:,">
-<style>body{{background:#071825;color:#cef6ed;font:16px system-ui;margin:2vw}}
+<style>body{{background:#071825;color:#cef6ed;font:16px system-ui;margin:2vw}}a{{color:#8fe3cf}}
 main{{max-width:{width}px;margin:auto}}iframe{{width:100%;aspect-ratio:{width}/{height};border:0}}</style>
-<main><p>MIOTI / Local preview &nbsp; {width} &times; {height}</p>
+<main><p>MIOTI / Local preview &nbsp; {width} &times; {height} &nbsp; <span id="who"></span></p>
 <iframe title="Game" sandbox="{SANDBOX}" allow="{ALLOW}" referrerpolicy="no-referrer"
 src="http://{game.host}{PREFIX}index.html"></iframe>
-<p>Resize the window to check small screens. Stop the server with Ctrl+C.</p></main>""".encode()
-        threading.Thread(target=game.serve_forever, daemon=True).start()
-        print(f"Open http://{store.host}/", flush=True)
-        try:
-            store.serve_forever()
-        finally:
-            game.shutdown()
+<p id="invite" hidden><a></a></p>
+<p>Signed in as a local test player. Saves, scores and rooms last until you stop the server with Ctrl+C.
+Open <code>?player=2</code> in another tab to play as someone else.</p></main>
+<script>document.getElementById('who').textContent = 'Player ' + (new URLSearchParams(location.search).get('player') || '1');
+{SHELL_SCRIPT}</script>""".encode()
+    for server in (game, store):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    return game, store, store.platform
+
+
+def stop(game, store):
+    for server in (game, store):
+        server.shutdown()
+        server.server_close()
+    game.archive.close()
+
+
+def preview(path, width, height, players=0):
+    game, store, _ = serve(path, width, height)
+    urls = [f"http://{store.host}/?player={n}" for n in range(1, max(players, 1) + 1)]
+    print(f"Open {urls[0]}", flush=True)
+    if players:
+        print("Players: " + "  ".join(urls), flush=True)
+        for url in urls:
+            webbrowser.open(url)
+    try:
+        threading.Event().wait()
+    finally:
+        stop(game, store)
+
+
+# ---- A local Play Shell and room service, for `preview` ----
+#
+# These answer the way MIOTI's Play Shell and room service do, from memory, for one preview. The
+# messages follow the protocol schema (mioti-sdk-js, schema/v1); the tests check them against it.
+
+ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+ROOM_CODE = re.compile(r"^[A-HJ-NP-Z2-9]{7}$")
+SECRET = re.compile(r"^[A-Za-z0-9_-]{32}$")
+BOARD = re.compile(r"^[a-z0-9-]{1,32}$")
+SAVE_BYTES = 5 * 1024 * 1024
+MAX_SAFE = (1 << 53) - 1
+MAX_PLAYERS = 6
+TICKET_SECONDS = 60
+SEAT_HOLD_SECONDS = 45
+ROOM_SECONDS = 7200
+ROOM_MESSAGE_BYTES = 16000
+ROOM_MESSAGES_PER_MINUTE = 120
+TICKETS_PER_MINUTE = 12
+
+
+def nonce():
+    return base64.urlsafe_b64encode(secrets.token_bytes(24)).decode()
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def utc(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+class BridgeError(Exception):
+    def __init__(self, code, message, current=None):
+        super().__init__(message)
+        self.code, self.current = code, current
+
+
+class LocalPlatform:
+    """The Play Shell's answers and the room service, for the players of one preview.
+
+    Player n (1 to 6) is signed in as "Player n". Saves and boards last while the preview runs.
+    """
+
+    def __init__(self, signaling_url, clock=time.time):
+        self.signaling_url, self.clock = signaling_url, clock
+        self.lock = threading.RLock()
+        self.saves, self.boards, self.multiplayer = {}, {}, set()
+        self.invites, self.tickets, self.ticket_times = {}, {}, {}
+        self.rooms, self.conns = {}, {}
+
+    # -- Bridge requests, as the Play Shell answers them --
+
+    def bridge(self, player, session, kind, payload):
+        """Answers one request: ("ok", value) or ("error", {code, message[, currentVersion]})."""
+        with self.lock:
+            try:
+                return "ok", self._answer(player, session, kind, payload)
+            except BridgeError as error:
+                result = {"code": error.code, "message": str(error)}
+                if error.current is not None:
+                    result["currentVersion"] = error.current
+                return "error", result
+
+    def _answer(self, player, session, kind, p):
+        if not isinstance(p, dict):
+            raise BridgeError("invalid", "Invalid request.")
+        info = {"displayName": f"Player {player}"}
+        playing = session in self.multiplayer
+        if kind == "ready":
+            return {"protocol": 1, "signedIn": True, "player": None if playing else info}
+        if kind == "player":
+            return None if playing else info
+        if kind == "multiplayer.config":
+            if p != {"version": 1}:
+                raise BridgeError("invalid", "Invalid request.")
+            times = [t for t in self.ticket_times.get(player, []) if t > self.clock() - 60]
+            if len(times) >= TICKETS_PER_MINUTE:
+                raise BridgeError("rate_limited", "Too many requests. Try again in a minute.")
+            self.ticket_times[player] = times + [self.clock()]
+            self.multiplayer.add(session)
+            ticket = nonce()
+            self.tickets[ticket] = (player, self.clock() + TICKET_SECONDS)
+            return {"signalingUrl": self.signaling_url, "ticket": ticket, "iceServers": []}
+        if kind == "multiplayer.invite":
+            if not p:
+                return {"code": self.invites.pop(session, None)}
+            code = p.get("code")
+            if list(p) != ["code"] or not (code is None or (isinstance(code, str) and ROOM_CODE.match(code))):
+                raise BridgeError("invalid", "Invalid request.")
+            if code and not playing:
+                raise BridgeError("invalid", "Start multiplayer first.")
+            return {"code": code}
+        saves = self.saves.setdefault(player, {})
+        if kind in ("save", "load", "delete"):
+            slot = p.get("slot")
+            if not (isinstance(slot, int) and not isinstance(slot, bool) and 0 <= slot <= 4):
+                raise BridgeError("invalid", "Invalid request.")
+        if kind == "save":
+            data, expected = p.get("data"), p.get("expectedVersion")
+            if not (isinstance(data, (str, bytes)) and len(data) <= SAVE_BYTES):
+                raise BridgeError("invalid", "Invalid request.")
+            if expected is not None and not (isinstance(expected, int) and 0 <= expected <= MAX_SAFE):
+                raise BridgeError("invalid", "Invalid request.")
+            current = saves.get(slot)
+            version = current["meta"]["version"] if current else 0
+            if expected is not None and expected != version:
+                raise BridgeError("version_conflict", "The save changed since it was read.", version)
+            size = len(data.encode()) if isinstance(data, str) else len(data)
+            others = sum(s["meta"]["sizeBytes"] for n, s in saves.items() if n != slot)
+            if others + size > SAVE_BYTES:
+                raise BridgeError("quota_exceeded", "Over the save quota.")
+            meta = {"slot": slot, "version": version + 1, "updatedAt": utc(self.clock()), "sizeBytes": size}
+            saves[slot] = {"meta": meta, "data": data}
+            return meta
+        if kind == "load":
+            return saves.get(slot)
+        if kind == "list":
+            return [saves[n]["meta"] for n in sorted(saves)]
+        if kind == "delete":
+            saves.pop(slot, None)
+            return None
+        if kind in ("score", "leaderboard"):
+            board = p.get("board")
+            if not (isinstance(board, str) and BOARD.match(board)):
+                raise BridgeError("invalid", "Invalid request.")
+            entries = self.boards.setdefault(board, {})
+        if kind == "score":
+            score = p.get("score")
+            if not (isinstance(score, int) and not isinstance(score, bool) and 0 <= score <= MAX_SAFE):
+                raise BridgeError("invalid", "Invalid request.")
+            if playing:
+                raise BridgeError("invalid", "Peer-hosted sessions are unranked.")
+            best = entries.get(player)
+            if best and best[0] >= score:
+                return {"bestScore": best[0], "isNewBest": False}
+            entries[player] = (score, self.clock())
+            return {"bestScore": score, "isNewBest": True}
+        if kind == "leaderboard":
+            limit = p.get("limit")
+            if not (isinstance(limit, int) and not isinstance(limit, bool) and 1 <= limit <= 50):
+                raise BridgeError("invalid", "Invalid request.")
+            ranked = sorted(entries.items(), key=lambda e: (-e[1][0], e[1][1]))
+            rows, rank = [], 0
+            for i, (who, (score, at)) in enumerate(ranked[:limit]):
+                rank = rank if rows and rows[-1]["score"] == score else i + 1
+                rows.append({"rank": rank, "displayName": f"Player {who}", "score": score, "achievedAt": utc(at)})
+            return rows
+        raise BridgeError("invalid", "Unknown request.")
+
+    def invite(self, session, code):
+        """The shell page opened an invite link for `code`: the game reads it with `multiplayer.invite`."""
+        with self.lock:
+            if ROOM_CODE.match(code or ""):
+                self.invites[session] = code
+
+    # -- The room service --
+
+    def connect(self, conn, send):
+        """A socket opened. `send(message)` delivers to it; returning False from it is fine."""
+        with self.lock:
+            self.conns[conn] = {"send": send, "seat": None, "minute": None, "hits": 0}
+
+    def receive(self, conn, text):
+        """One text frame from `conn`. Returns True to keep the socket open."""
+        with self.lock:
+            state = self.conns.get(conn)
+            if state is None:
+                return False
+            try:
+                if len(text.encode()) > ROOM_MESSAGE_BYTES:
+                    raise BridgeError("invalid", "")
+                try:
+                    m = json.loads(text)
+                except ValueError:
+                    raise BridgeError("invalid", "") from None
+                if not isinstance(m, dict):
+                    raise BridgeError("invalid", "")
+                if m.get("type") in ("create", "join"):
+                    self._admit(conn, state, m)
+                elif m.get("type") in ("signal", "lock", "leave", "ping"):
+                    self._active(conn, state, m)
+                else:
+                    raise BridgeError("invalid", "")
+                return True
+            except BridgeError as error:
+                state["send"]({"type": "error", "error": error.code})
+                if error.code == "peer_unavailable":
+                    return True
+                self.disconnect(conn)
+                return False
+
+    def disconnect(self, conn):
+        with self.lock:
+            state = self.conns.pop(conn, None)
+            if state and state["seat"]:
+                self._leave(state["seat"], hold=SEAT_HOLD_SECONDS)
+
+    def _post(self, seat, message):
+        if seat.get("conn") in self.conns:
+            self.conns[seat["conn"]]["send"](message)
+
+    def _live(self, room):
+        now = self.clock()
+        room["seats"] = [s for s in room["seats"] if s["id"] == "host" or s.get("until") is None or s["until"] > now]
+        return room["seats"]
+
+    def _alive(self, room):
+        now = self.clock()
+        host = room["seats"][0] if room and room["seats"] else None
+        return bool(host) and room["expires"] > now and (host.get("until") is None or host["until"] > now)
+
+    def _admit(self, conn, state, m):
+        if state["seat"] or not (isinstance(m.get("ticket"), str) and SECRET.match(m["ticket"])):
+            raise BridgeError("ticket", "")
+        player, expires = self.tickets.pop(m["ticket"], (None, 0))
+        if player is None or expires <= self.clock():
+            raise BridgeError("ticket", "")
+        resume = m.get("resume")
+        if resume is not None and not (isinstance(resume, str) and SECRET.match(resume)):
+            raise BridgeError("resume_denied", "")
+        create = m["type"] == "create" and not resume
+        given = m.get("code", m.get("room"))
+        if not create and given is not None and not isinstance(given, str):
+            raise BridgeError("not_found", "")
+        key = "".join(secrets.choice(ALPHABET) for _ in range(7)) if create else (given or "").strip().upper()
+        if not key and not resume and m.get("discover") is True:
+            open_rooms = [r for r in self.rooms.values() if self._alive(r) and r["public"] and not r["locked"]
+                          and r["seats"][0].get("conn") and len(self._live(r)) < r["max"]
+                          and not any(s["owner"] == player for s in r["seats"])]
+            key = secrets.choice(open_rooms)["code"] if open_rooms else ""
+        if not ROOM_CODE.match(key):
+            raise BridgeError("not_found", "")
+        if create:
+            while key in self.rooms:
+                key = "".join(secrets.choice(ALPHABET) for _ in range(7))
+            room = {"code": key, "seats": [], "max": 6 if m.get("maxPlayers") == 6 else 4,
+                    "public": m.get("public") is True, "locked": False, "expires": self.clock() + ROOM_SECONDS}
+            self.rooms[key] = room
+        else:
+            room = self.rooms.get(key)
+            if not self._alive(room):
+                raise BridgeError("not_found", "")
+        seats = self._live(room)
+        if resume:
+            seat = next((s for s in seats if s["owner"] == player and s["secret"] == digest(resume)), None)
+            if seat is None:
+                raise BridgeError("resume_denied", "")
+            if seat.get("conn") in self.conns:
+                self.conns[seat["conn"]]["seat"] = None
+        else:
+            if room["locked"]:
+                raise BridgeError("locked", "")
+            if not create and not seats[0].get("conn"):
+                raise BridgeError("host_away", "")
+            if len(seats) >= room["max"]:
+                raise BridgeError("full", "")
+            if any(s["owner"] == player for s in seats):
+                raise BridgeError("duplicate", "")
+            seat = {"id": "host" if create else nonce()[:12], "owner": player, "room": key}
+            seats.append(seat)
+        secret = nonce()
+        seat.update(secret=digest(secret), conn=conn, until=None, directFirst=m.get("directFirst") is True)
+        state["seat"] = seat
+        state["send"]({"type": "room", "code": key, "room": key, "id": seat["id"], "host": seat["id"] == "host",
+                       "resume": secret, "locked": room["locked"]})
+        host = seats[0]
+
+        def notify(guest):
+            note = {"type": "guest", "id": guest["id"], "guest": guest["id"]}
+            if host["directFirst"] and guest["directFirst"]:
+                note["directFirst"] = True
+            self._post(host, note)
+
+        if seat is host:
+            for guest in seats[1:]:
+                if guest.get("conn"):
+                    notify(guest)
+        elif host.get("conn"):
+            notify(seat)
+
+    def _active(self, conn, state, m):
+        seat = state["seat"]
+        if seat is None:
+            raise BridgeError("expired", "")
+        minute = int(self.clock() // 60)
+        if state["minute"] != minute:
+            state["minute"], state["hits"] = minute, 0
+        state["hits"] += 1
+        if state["hits"] > ROOM_MESSAGES_PER_MINUTE:
+            raise BridgeError("limited", "")
+        room = self.rooms.get(seat["room"])
+        if not self._alive(room) or seat not in room["seats"]:
+            raise BridgeError("expired", "")
+        host = seat["id"] == "host"
+        if m["type"] == "signal":
+            to = m.get("to", m.get("guest")) if host else "host"
+            peer = next((s for s in room["seats"] if s["id"] == to and s.get("conn")), None)
+            if peer is None or peer is seat:
+                raise BridgeError("peer_unavailable", "")
+            data = m.get("data", m.get("signal"))
+            if not isinstance(data, dict):
+                raise BridgeError("invalid", "")
+            self._post(peer, {"type": "signal", "from": seat["id"], "to": to, "data": data})
+        elif m["type"] == "ping":
+            state["send"]({"type": "pong"})
+        elif m["type"] == "lock":
+            if not host:
+                raise BridgeError("forbidden", "")
+            locked = m.get("locked", m.get("lock", True))
+            if not isinstance(locked, bool):
+                raise BridgeError("invalid", "")
+            room["locked"] = locked
+            state["send"]({"type": "lock", "locked": locked})
+        else:
+            state["seat"] = None
+            self._leave(seat, hold=0)
+
+    def _leave(self, seat, hold):
+        room = self.rooms.get(seat["room"])
+        seat["conn"] = None
+        seat["until"] = self.clock() + hold
+        if room is None:
+            return
+        if seat["id"] == "host":
+            if hold == 0:
+                room["expires"] = self.clock()
+                for guest in room["seats"][1:]:
+                    self._post(guest, {"type": "closed"})
+        elif room["seats"] and room["seats"][0].get("conn"):
+            self._post(room["seats"][0], {"type": "left", "id": seat["id"]})
+        self._live(room)
+
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+class WebSocket:
+    """The server side of RFC 6455, enough for the room service: text frames, ping, close."""
+
+    def __init__(self, rfile, wfile):
+        self.rfile, self.wfile, self.lock = rfile, wfile, threading.Lock()
+
+    def _read(self, n):
+        data = self.rfile.read(n)
+        if len(data) != n:
+            raise EOFError
+        return data
+
+    def receive(self):
+        """The next text message, or None once the socket closes."""
+        while True:
+            head = self._read(2)
+            fin, opcode, masked, size = head[0] & 0x80, head[0] & 0x0F, head[1] & 0x80, head[1] & 0x7F
+            if size == 126:
+                size = int.from_bytes(self._read(2), "big")
+            elif size == 127:
+                size = int.from_bytes(self._read(8), "big")
+            if not masked or size > 65536 or not fin:
+                self.close(1002 if not masked else 1009 if size > 65536 else 1003)
+                return None
+            mask = self._read(4)
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(self._read(size)))
+            if opcode == 1:
+                try:
+                    return payload.decode()
+                except UnicodeDecodeError:
+                    self.close(1007)
+                    return None
+            if opcode == 8:
+                self.close(1000)
+                return None
+            if opcode == 9:
+                self._frame(10, payload)
+            elif opcode != 10:
+                self.close(1003)
+                return None
+
+    def _frame(self, opcode, payload):
+        size = len(payload)
+        head = bytes([0x80 | opcode])
+        if size < 126:
+            head += bytes([size])
+        elif size < 65536:
+            head += bytes([126]) + size.to_bytes(2, "big")
+        else:
+            head += bytes([127]) + size.to_bytes(8, "big")
+        with self.lock:
+            try:
+                self.wfile.write(head + payload)
+                return True
+            except OSError:
+                return False
+
+    def send(self, message):
+        return self._frame(1, json.dumps(message, separators=(",", ":")).encode())
+
+    def close(self, code=1000):
+        self._frame(8, code.to_bytes(2, "big"))
+
+
+def encode_bytes(value):
+    """Bytes as `{"$bytes": base64}`, the way the preview page carries ArrayBuffers."""
+    if isinstance(value, bytes):
+        return {"$bytes": base64.b64encode(value).decode()}
+    if isinstance(value, dict):
+        return {k: encode_bytes(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [encode_bytes(v) for v in value]
+    return value
+
+
+def decode_bytes(value):
+    if isinstance(value, dict):
+        if list(value) == ["$bytes"] and isinstance(value["$bytes"], str):
+            return base64.b64decode(value["$bytes"], validate=True)
+        return {k: decode_bytes(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [decode_bytes(v) for v in value]
+    return value
+
+
+# The preview page's side of the bridge: it posts `init` to the game frame like the Play Shell, and
+# relays each request to the preview server, which answers as the Play Shell would.
+SHELL_SCRIPT = """
+const frame = document.querySelector('iframe'), game = new URL(frame.src).origin;
+const query = new URLSearchParams(location.search), player = query.get('player') || '1';
+const session = crypto.randomUUID();
+const invite = document.getElementById('invite');
+let acked = false, timer;
+const toB64 = b => { let s = ''; for (const x of new Uint8Array(b)) s += String.fromCharCode(x); return btoa(s); };
+const fromB64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0)).buffer;
+const enc = v => v instanceof ArrayBuffer ? {$bytes: toB64(v)} : Array.isArray(v) ? v.map(enc)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, enc(x)])) : v;
+const dec = v => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).join() === '$bytes' ? fromB64(v.$bytes)
+  : Array.isArray(v) ? v.map(dec) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, dec(x)])) : v;
+const post = (m, t) => frame.contentWindow.postMessage(m, game, t || []);
+frame.addEventListener('load', () => {
+  acked = false; clearInterval(timer);
+  timer = setInterval(() => acked ? clearInterval(timer) : post({mioti: 1, type: 'init'}), 500);
+  post({mioti: 1, type: 'init'});
+});
+if (/^#[A-Z2-9]{7}$/.test(location.hash)) fetch('/invite?' + new URLSearchParams({session, code: location.hash.slice(1)}), {method: 'POST'});
+addEventListener('message', async e => {
+  if (e.source !== frame.contentWindow || e.origin !== game) return;
+  const m = e.data;
+  if (!m || m.mioti !== 1) return;
+  if (m.type === 'init-ack') { acked = true; clearInterval(timer); return; }
+  if (typeof m.id !== 'string' || m.id.length > 64 || typeof m.type !== 'string') return;
+  let reply;
+  try {
+    const r = await fetch('/bridge?' + new URLSearchParams({player, session}), {method: 'POST',
+      body: JSON.stringify({type: m.type, payload: enc(m.payload)})});
+    reply = await r.json();
+  } catch { reply = {error: {code: 'unavailable', message: 'The preview server stopped.'}}; }
+  if (reply.error) return post({mioti: 1, id: m.id, ok: false, error: reply.error});
+  const payload = dec(reply.ok);
+  post({mioti: 1, id: m.id, ok: true, payload}, payload && payload.data instanceof ArrayBuffer ? [payload.data] : []);
+  if (m.type === 'multiplayer.invite' && m.payload && 'code' in m.payload) {
+    const code = m.payload.code;
+    invite.hidden = !code;
+    if (code) invite.querySelector('a').href = '/?player=' + (Number(player) % 6 + 1) + '#' + code;
+    if (code) invite.querySelector('a').textContent = 'Join room ' + code + ' as another player';
+  }
+});
+"""
 
 
 def main():
@@ -324,6 +896,8 @@ def main():
     run.add_argument("zip", type=Path)
     run.add_argument("--width", type=int, default=960)
     run.add_argument("--height", type=int, default=600)
+    run.add_argument("--players", type=int, default=0, choices=range(1, MAX_PLAYERS + 1), metavar="N",
+                     help=f"Open N tabs, each a different signed-in player (1 to {MAX_PLAYERS}), to test rooms")
     args = parser.parse_args()
     try:
         if args.command == "pack":
@@ -331,7 +905,7 @@ def main():
         elif args.command == "check":
             check(args.zip)
         else:
-            preview(args.zip, args.width, args.height)
+            preview(args.zip, args.width, args.height, args.players)
     except KeyboardInterrupt:
         pass
     except (OSError, ValueError, BadZipFile, RuntimeError, EOFError) as error:

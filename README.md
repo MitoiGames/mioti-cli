@@ -17,7 +17,7 @@ against `SHA256SUMS`, and run it with `python3 mioti.py â€¦` (`py -3 mioti.py â€
 the `mioti` command from the release's source:
 
 ```sh
-pipx install git+https://github.com/MitoiGames/mioti-cli@v0.2.0
+pipx install git+https://github.com/MitoiGames/mioti-cli@v0.3.0
 ```
 
 ## What a game ZIP holds
@@ -68,6 +68,21 @@ frames it on the other. The frame uses the same `sandbox`, `allow` list and refe
 MIOTI Play Shell, and the game's files get the same response headers, so a build that runs here runs
 on MIOTI. It isn't a security boundary for code you don't trust.
 
+The page also answers the SDK the way the Play Shell does, from memory: the player is signed in as
+"Player 1", and saves, scores, leaderboards and rooms work until you stop the server. Rooms go
+through a local room service with the same messages, limits and errors as MIOTI's. Peers connect
+directly on your machine; there's no relay.
+
+To test multiplayer, open more players:
+
+```sh
+mioti preview My-Game-v1.zip --players 2
+```
+
+That opens one tab per player (up to 6), each signed in as a different player. Host in one and join
+with the room code in another. When a game shows its Invite button, the page shows a link that opens
+the room as the next player. You can also open `?player=3` by hand.
+
 - Use `./assets/boat.png`, not `/assets/boat.png`, and match capitalisation. Check the browser's
   console and network panel for missing files and blocked requests.
 - Try a small frame, touch, keyboard focus and muted audio. Start audio after a click or tap.
@@ -94,6 +109,9 @@ rooms, use the [browser SDK](https://github.com/MitoiGames/mioti-sdk-js) or the
 ```sh
 python3 -B -m unittest -v
 ```
+
+With `jsonschema` installed (`pip install jsonschema`), the tests also check every message the local
+Play Shell and room service send against the protocol schema in [`protocol/`](protocol/README.md).
 
 Releases are built by GitHub Actions from a signed `v*` tag on `main`, with `SHA256SUMS`.
 [SECURITY.md](SECURITY.md) shows how to verify one and how to report a vulnerability. Changes are in
