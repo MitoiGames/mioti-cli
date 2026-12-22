@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mioti:protocol:v1:defs",
+  "title": "MIOTI protocol 1: shared definitions and limits",
+  "description": "Every limit the protocol enforces, stated once. Lengths are UTF-16 code units, as JavaScript counts them.",
+  "$defs": {
+    "slot": {
+      "description": "A save slot.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4
+    },
+    "board": {
+      "description": "A leaderboard name.",
+      "type": "string",
+      "pattern": "^[a-z0-9-]{1,32}$"
+    },
+    "score": {
+      "description": "A score. Higher is better.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "saveVersion": {
+      "description": "A save's version. The first save of a slot is version 1.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "saveText": {
+      "description": "Text save data. At most 5 MiB as UTF-8: longer strings are refused with `invalid`, and strings within the length but over 5 MiB once encoded with `too_large`.",
+      "type": "string",
+      "maxLength": 5242880,
+      "x-mioti-maxUtf8Bytes": 5242880
+    },
+    "saveBinary": {
+      "description": "Binary save data: an ArrayBuffer, which postMessage copies by structured clone.",
+      "x-mioti-binary": true,
+      "maxBytes": 5242880
+    },
+    "saveData": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/saveText"
+        },
+        {
+          "$ref": "#/$defs/saveBinary"
+        }
+      ]
+    },
+    "saveMeta": {
+      "type": "object",
+      "required": [
+        "slot",
+        "version",
+        "updatedAt",
+        "sizeBytes"
+      ],
+      "properties": {
+        "slot": {
+          "$ref": "#/$defs/slot"
+        },
+        "version": {
+          "$ref": "#/$defs/saveVersion",
+          "minimum": 1
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5242880
+        }
+      }
+    },
+    "leaderboardLimit": {
+      "description": "How many entries to return.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+    },
+    "displayName": {
+      "description": "A player's chosen alias. Not unique, and never an account identifier.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "timestamp": {
+      "description": "An RFC 3339 date and time, in UTC.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "roomCode": {
+      "description": "A room's join code: seven characters without 0, 1, I or O.",
+      "type": "string",
+      "pattern": "^[A-HJ-NP-Z2-9]{7}$"
+    },
+    "roomCodeInput": {
+      "description": "A room code as a player typed it: case and surrounding spaces are ignored. Send it as shown when you can.",
+      "type": "string",
+      "pattern": "^\\s*[A-HJ-NP-Za-hj-np-z2-9]{7}\\s*$"
+    },
+    "ticket": {
+      "description": "A single-use room admission ticket, valid for 60 seconds. Never log or store it.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{32}$"
+    },
+    "resumeSecret": {
+      "description": "The secret that reclaims a seat after a drop. Rotated on every admission. Keep it in memory only.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{32}$"
+    },
+    "seatId": {
+      "description": "A peer in a room: `host`, or an opaque guest ID that is different in every room.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 12
+    },
+    "gameId": {
+      "type": "string",
+      "pattern": "^gam_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "bridgeErrorCode": {
+      "description": "Error codes a game can receive from the Play Shell.",
+      "enum": [
+        "unauthenticated",
+        "quota_exceeded",
+        "rate_limited",
+        "too_large",
+        "invalid",
+        "unavailable",
+        "version_conflict"
+      ]
+    },
+    "roomErrorCode": {
+      "description": "Error codes the room service sends. Every one but `peer_unavailable` closes the connection.",
+      "enum": [
+        "busy",
+        "duplicate",
+        "expired",
+        "forbidden",
+        "full",
+        "host_away",
+        "invalid",
+        "limited",
+        "locked",
+        "not_found",
+        "peer_unavailable",
+        "resume_denied",
+        "ticket"
+      ]
+    },
+    "httpErrorCode": {
+      "description": "Error codes in public HTTP API error bodies.",
+      "enum": [
+        "invalid",
+        "launch_code_used",
+        "unauthenticated",
+        "forbidden",
+        "not_found",
+        "version_conflict",
+        "quota_exceeded",
+        "too_large",
+        "rate_limited",
+        "unavailable",
+        "internal"
+      ]
+    }
+  }
+}

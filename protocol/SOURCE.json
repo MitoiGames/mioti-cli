@@ -1,0 +1,11 @@
+{
+  "package": "@mioti/sdk",
+  "version": "0.2.0",
+  "revision": "1.1.0",
+  "sha256": {
+    "bridge.schema.json": "e44c49248a24cb3ce371498a655b37359555077c5ac43da62b27b87a3a88fe60",
+    "defs.schema.json": "ca5cbcb7a460d205d04a96bba5057740e71d45e6fcd3e5254ec4234a8e95c7fb",
+    "rooms.schema.json": "c2be6a711ac9386000920076c6501b1f15277011a30d34c0b375172918e1228c",
+    "version.json": "b2235db61ab91ef5b2a791f62281ba46f5f5c0887d7b7b61dcfdfacded86de22"
+  }
+}

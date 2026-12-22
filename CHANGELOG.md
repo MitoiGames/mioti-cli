@@ -3,6 +3,16 @@
 This project follows [semantic versioning](https://semver.org). Versions continue from the MIOTI
 upload kit, which was 0.2.0.
 
+## 0.3.0
+
+- `preview` answers the SDK like the Play Shell: a signed-in local player, saves, scores,
+  leaderboards and `multiplayer.config`, in memory while the preview runs. Before, SDK calls in a
+  preview waited and then failed with `unavailable`.
+- `preview` runs a local room service with MIOTI's room messages, limits and errors, so rooms work
+  without uploading. `--players N` opens N tabs, each a different player.
+- The tests check every message the local Play Shell and room service send against the protocol
+  schema (revision 1.1.0, from `@mioti/sdk` 0.2.0), vendored in `protocol/`.
+
 ## 0.2.0
 
 First release from this repository, as the `mioti` command.

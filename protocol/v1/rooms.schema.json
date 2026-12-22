@@ -1,0 +1,740 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mioti:protocol:v1:rooms",
+  "title": "MIOTI protocol 1: room service messages",
+  "description": "JSON text frames over the room service's WebSocket (`signalingUrl` from `multiplayer.config`). The first frame on a connection is `create` or `join`, within 30 seconds of connecting. Every error but `peer_unavailable` closes the connection. Fields not listed are ignored.",
+  "$defs": {
+    "clientType": {
+      "enum": [
+        "create",
+        "join",
+        "signal",
+        "lock",
+        "leave",
+        "ping"
+      ]
+    },
+    "serverType": {
+      "enum": [
+        "room",
+        "guest",
+        "signal",
+        "lock",
+        "pong",
+        "left",
+        "closed",
+        "error"
+      ]
+    },
+    "clientMessage": {
+      "description": "Anything a browser sends. A frame over 16 000 bytes, one that isn't a JSON object, or one with an unknown type is answered with `invalid`.",
+      "type": "object",
+      "x-mioti-maxMessageBytes": 16000,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/clientType"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "create"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/create"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "join"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/join"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "signal"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/signal"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "lock"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/lock"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "leave"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/leave"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "ping"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/ping"
+          }
+        }
+      ]
+    },
+    "admission": {
+      "description": "Fields shared by `create` and `join`. A malformed ticket is answered with `ticket`, a malformed resume secret with `resume_denied`, and a malformed room code with `not_found`. `null` means the same as leaving a field out.",
+      "type": "object",
+      "required": [
+        "type",
+        "ticket"
+      ],
+      "properties": {
+        "ticket": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/ticket"
+        },
+        "resume": {
+          "description": "Reclaims this owner's seat in room `code` after a drop. Needs a fresh ticket from the same player or page.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "urn:mioti:protocol:v1:defs#/$defs/resumeSecret"
+            }
+          ]
+        },
+        "directFirst": {
+          "description": "Only `true` asks for a direct connection before relay. Any other value means relay may be used at once."
+        }
+      }
+    },
+    "create": {
+      "description": "Opens a new room with the sender as host. With `resume`, rejoins room `code` as its host instead; without it, `code` is ignored.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/admission"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "create"
+            },
+            "public": {
+              "description": "Only `true` lists the room for `join` with `discover`. Any other value keeps it private."
+            },
+            "maxPlayers": {
+              "description": "Seats in the room, host included. Only `6` makes a six-seat room; any other value, or none, means 4. Ignored with `resume`."
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "resume"
+            ],
+            "properties": {
+              "resume": {
+                "type": "string"
+              }
+            }
+          },
+          "then": {
+            "allOf": [
+              {
+                "description": "The room: `code`, or the deprecated `room` when `code` is absent or null.",
+                "if": {
+                  "anyOf": [
+                    {
+                      "not": {
+                        "required": [
+                          "code"
+                        ]
+                      }
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "type": "null"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "room": {
+                      "anyOf": [
+                        {
+                          "type": "null"
+                        },
+                        {
+                          "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCodeInput"
+                        },
+                        {
+                          "const": ""
+                        }
+                      ]
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "code": {
+                      "anyOf": [
+                        {
+                          "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCodeInput"
+                        },
+                        {
+                          "const": "",
+                          "description": "The same as no code."
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "anyOf": [
+                  {
+                    "required": [
+                      "code"
+                    ],
+                    "properties": {
+                      "code": {
+                        "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCodeInput"
+                      }
+                    }
+                  },
+                  {
+                    "required": [
+                      "room"
+                    ],
+                    "properties": {
+                      "room": {
+                        "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCodeInput"
+                      }
+                    },
+                    "anyOf": [
+                      {
+                        "not": {
+                          "required": [
+                            "code"
+                          ]
+                        }
+                      },
+                      {
+                        "properties": {
+                          "code": {
+                            "type": "null"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "join": {
+      "description": "Takes a guest seat in room `code`, or with `discover: true` and no code, in a random public room of the same game and build. Answered with `not_found` when there is none, and `full` when every seat (4, or 6 for a six-seat room) is taken.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/admission"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "join"
+            },
+            "discover": {
+              "description": "Only `true` discovers, and only without a code."
+            }
+          }
+        },
+        {
+          "description": "The room: `code`, or the deprecated `room` when `code` is absent or null.",
+          "if": {
+            "anyOf": [
+              {
+                "not": {
+                  "required": [
+                    "code"
+                  ]
+                }
+              },
+              {
+                "properties": {
+                  "code": {
+                    "type": "null"
+                  }
+                }
+              }
+            ]
+          },
+          "then": {
+            "properties": {
+              "room": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCodeInput"
+                  },
+                  {
+                    "const": ""
+                  }
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "code": {
+                "anyOf": [
+                  {
+                    "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCodeInput"
+                  },
+                  {
+                    "const": "",
+                    "description": "The same as no code."
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCodeInput"
+                    }
+                  }
+                },
+                {
+                  "required": [
+                    "room"
+                  ],
+                  "properties": {
+                    "room": {
+                      "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCodeInput"
+                    }
+                  },
+                  "anyOf": [
+                    {
+                      "not": {
+                        "required": [
+                          "code"
+                        ]
+                      }
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "type": "null"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "required": [
+                "discover"
+              ],
+              "properties": {
+                "discover": {
+                  "const": true
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "signal": {
+      "description": "Relays a WebRTC description to a peer. The host names the guest in `to`; without it, or for a guest that isn't connected, the answer is `peer_unavailable`, which leaves the connection open. A guest always reaches the host. `null` means the same as leaving a field out.",
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "signal"
+        },
+        "to": {
+          "description": "The host's target guest. Ignored for guests.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "urn:mioti:protocol:v1:defs#/$defs/seatId"
+            }
+          ]
+        },
+        "guest": {
+          "deprecated": true,
+          "description": "Old name for `to`, used only when `to` is absent or null."
+        },
+        "data": {
+          "description": "Forwarded as it is. The SDK sends `{ type: 'offer' | 'answer', sdp, direct? }`.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "signal": {
+          "deprecated": true,
+          "description": "Old name for `data`, used only when `data` is absent or null."
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "data"
+          ],
+          "properties": {
+            "data": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "required": [
+            "signal"
+          ],
+          "properties": {
+            "signal": {
+              "type": "object"
+            }
+          },
+          "anyOf": [
+            {
+              "not": {
+                "required": [
+                  "data"
+                ]
+              }
+            },
+            {
+              "properties": {
+                "data": {
+                  "type": "null"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "lock": {
+      "description": "Host only (`forbidden` for guests). Stops or allows new arrivals. Without a value it locks. `null` means the same as leaving a field out.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "lock"
+        },
+        "locked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "lock": {
+          "deprecated": true,
+          "description": "Old name for `locked`, used only when `locked` is absent or null."
+        }
+      },
+      "if": {
+        "anyOf": [
+          {
+            "not": {
+              "required": [
+                "locked"
+              ]
+            }
+          },
+          {
+            "properties": {
+              "locked": {
+                "type": "null"
+              }
+            }
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "lock": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "leave": {
+      "description": "Frees a guest's seat, or closes the room when the host leaves.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "leave"
+        }
+      }
+    },
+    "ping": {
+      "description": "Keeps the connection open. The SDK sends one every 4 minutes, or every 90 seconds for the host of a public room.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "ping"
+        }
+      }
+    },
+    "serverMessage": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/serverType"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/room"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "guest"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/guest"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "signal"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/relayedSignal"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "lock"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/lockState"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "left"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/left"
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "error"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/roomError"
+          }
+        }
+      ]
+    },
+    "room": {
+      "description": "Admission succeeded.",
+      "type": "object",
+      "required": [
+        "type",
+        "code",
+        "id",
+        "host",
+        "resume",
+        "locked"
+      ],
+      "properties": {
+        "code": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCode"
+        },
+        "room": {
+          "deprecated": true,
+          "description": "Same as `code`.",
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomCode"
+        },
+        "id": {
+          "description": "The sender's own seat.",
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/seatId"
+        },
+        "host": {
+          "type": "boolean"
+        },
+        "resume": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/resumeSecret"
+        },
+        "locked": {
+          "type": "boolean"
+        }
+      }
+    },
+    "guest": {
+      "description": "To the host: a guest arrived or came back. Start negotiating with it.",
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/seatId"
+        },
+        "guest": {
+          "deprecated": true,
+          "description": "Same as `id`.",
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/seatId"
+        },
+        "directFirst": {
+          "description": "Present only when both sides asked for a direct connection first.",
+          "const": true
+        }
+      }
+    },
+    "relayedSignal": {
+      "type": "object",
+      "required": [
+        "type",
+        "from",
+        "to",
+        "data"
+      ],
+      "properties": {
+        "from": {
+          "description": "Set by the service, never by the sender.",
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/seatId"
+        },
+        "to": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/seatId"
+        },
+        "data": {
+          "type": "object"
+        }
+      }
+    },
+    "lockState": {
+      "type": "object",
+      "required": [
+        "type",
+        "locked"
+      ],
+      "properties": {
+        "locked": {
+          "type": "boolean"
+        }
+      }
+    },
+    "left": {
+      "description": "To the host: a guest left or its 45-second seat hold began.",
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/seatId"
+        }
+      }
+    },
+    "roomError": {
+      "type": "object",
+      "required": [
+        "type",
+        "error"
+      ],
+      "properties": {
+        "error": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/roomErrorCode"
+        }
+      }
+    }
+  }
+}
