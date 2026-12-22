@@ -18,7 +18,10 @@
         "list",
         "delete",
         "score",
-        "leaderboard"
+        "leaderboard",
+        "stats.report",
+        "stats.get",
+        "stats.reportRoom"
       ]
     },
     "envelope": {
@@ -261,6 +264,54 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "stats.report"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.stats.report"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "stats.get"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.stats.get"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "stats.reportRoom"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "payload": {
+                "$ref": "#/$defs/payload.stats.reportRoom"
+              }
+            }
+          }
         }
       ]
     },
@@ -368,7 +419,7 @@
       }
     },
     "payload.score": {
-      "description": "Refused with `unauthenticated` for guests, and with `invalid` once the session has used multiplayer or in a private test.",
+      "description": "Refused with `unauthenticated` for guests, and with `invalid` once the session has used multiplayer, in a private test, or (since revision 1.3.0) for a board that a stat in the live build's `mioti.json` feeds: report stats instead.",
       "type": "object",
       "required": [
         "board",
@@ -396,7 +447,61 @@
         "limit": {
           "$ref": "urn:mioti:protocol:v1:defs#/$defs/leaderboardLimit"
         }
-      }
+      },
+      "description": "The top of a board, best first: lowest first on a board fed by a `min` stat (since revision 1.3.0), highest first otherwise."
+    },
+    "payload.stats.report": {
+      "description": "Reports what happened in one match. Signed-in players only: a guest gets `unauthenticated`. The platform checks every entry against the live build's `mioti.json` and refuses the whole report with `invalid` if any fails: a stat the build doesn't declare, an integer for a `streak` stat or a boolean for any other, a value over the stat's `maximum`, a build without `mioti.json`, or a refused declaration (the message gives the reason). Also `invalid` in a private test. `invalid` once the session has opened a room (\"Peer-hosted sessions are unranked.\"), as for `score`. Rate limited per player and game. No other field is allowed. Since revision 1.3.0.",
+      "type": "object",
+      "required": [
+        "stats"
+      ],
+      "properties": {
+        "stats": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/statReport"
+        }
+      },
+      "additionalProperties": false
+    },
+    "payload.stats.get": {
+      "description": "Reads the player's own stats. Signed-in players only: a guest gets `unauthenticated`. `invalid` in a private test. No other field is allowed. Since revision 1.3.0.",
+      "type": "object",
+      "additionalProperties": false
+    },
+    "payload.stats.reportRoom": {
+      "description": "A room host's report of each seat's stats when a match ends. Part of the protocol so games can write the call; the platform answers `not_supported` until it can check room results. No other field is allowed. Since revision 1.3.0.",
+      "type": "object",
+      "required": [
+        "results"
+      ],
+      "properties": {
+        "results": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/roomResult"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "roomResult": {
+      "description": "One seat's stats in a room's match. No other field is allowed.",
+      "type": "object",
+      "required": [
+        "seat",
+        "stats"
+      ],
+      "properties": {
+        "seat": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/seatId"
+        },
+        "stats": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/statReport"
+        }
+      },
+      "additionalProperties": false
     },
     "playerInfo": {
       "type": "object",
@@ -666,6 +771,28 @@
       "items": {
         "$ref": "#/$defs/leaderboardEntry"
       }
+    },
+    "statsResult": {
+      "description": "Every stat the player has a value for, after the request. Since revision 1.3.0.",
+      "type": "object",
+      "required": [
+        "stats"
+      ],
+      "properties": {
+        "stats": {
+          "$ref": "urn:mioti:protocol:v1:defs#/$defs/statValues"
+        }
+      }
+    },
+    "result.stats.report": {
+      "$ref": "#/$defs/statsResult"
+    },
+    "result.stats.get": {
+      "$ref": "#/$defs/statsResult"
+    },
+    "result.stats.reportRoom": {
+      "description": "None yet: every `stats.reportRoom` fails with `not_supported`. A later revision defines the result.",
+      "not": {}
     },
     "error": {
       "type": "object",

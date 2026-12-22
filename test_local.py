@@ -48,6 +48,8 @@ class Schema:
 
 
 SCHEMA = Schema()
+# Stats requests, and the not_supported error, arrive in schema revision 1.3.0.
+REVISION = tuple(int(n) for n in json.loads((PROTOCOL / "version.json").read_text())["revision"].split("."))
 BRIDGE = "urn:mioti:protocol:v1:bridge#/$defs/"
 ROOMS = "urn:mioti:protocol:v1:rooms#/$defs/"
 
@@ -150,6 +152,162 @@ class BridgeTests(unittest.TestCase):
 
     def test_unknown_request(self):
         self.assertEqual(self.ask("teleport", {})[1]["code"], "invalid")
+
+
+DECLARATION = mioti.read_declaration(json.dumps({
+    "mioti": 1,
+    "stats": {
+        "kills": {"aggregate": "sum", "maximum": 40},
+        "best-round": {"aggregate": "max"},
+        "last-score": {"aggregate": "last"},
+        "match-won": {"aggregate": "streak"},
+        "fastest-exfil-ms": {"aggregate": "min", "maximum": 600000},
+    },
+    "boards": [
+        {"id": "win-streak", "stat": "match-won", "title": "Best win streak"},
+        {"id": "kills", "stat": "kills", "title": "Kills"},
+        {"id": "fastest-exfil", "stat": "fastest-exfil-ms", "title": "Fastest exfil", "format": "duration"},
+        {"id": "last", "stat": "last-score", "title": "Last"},
+    ],
+}).encode())[0]
+
+
+class StatsTests(unittest.TestCase):
+    """`stats.*` in the local Play Shell, and declared boards through `score` and `leaderboard`."""
+
+    def setUp(self):
+        self.clock = Clock()
+        self.platform = mioti.LocalPlatform("ws://127.0.0.1:9/rooms", self.clock, DECLARATION)
+        self.out = io.StringIO()
+        capture = contextlib.redirect_stdout(self.out)
+        capture.__enter__()
+        self.addCleanup(capture.__exit__, None, None, None)
+
+    def ask(self, kind, payload, player=1, session="s1"):
+        outcome, value = self.platform.bridge(player, session, kind, payload)
+        if kind.startswith("stats.") and REVISION < (1, 3, 0):
+            return outcome, value
+        SCHEMA.check(BRIDGE + ("result." + kind if outcome == "ok" else "error"), value)
+        return outcome, value
+
+    def report(self, stats, player=1, **kwargs):
+        return self.ask("stats.report", {"stats": stats}, player, **kwargs)
+
+    def board(self, board, limit=10):
+        return [(r["rank"], r["displayName"], r["score"]) for r in self.ask("leaderboard", {"board": board, "limit": limit})[1]]
+
+    def test_each_aggregate(self):
+        self.assertEqual(self.ask("stats.get", {}), ("ok", {"stats": {}}))
+        self.report({"kills": 7, "best-round": 5, "last-score": 9, "match-won": True, "fastest-exfil-ms": 900})
+        outcome, value = self.report({"kills": 3, "best-round": 2, "last-score": 4, "match-won": True,
+                                      "fastest-exfil-ms": 1200})
+        self.assertEqual(outcome, "ok")
+        self.assertEqual(value, {"stats": {
+            "best-round": {"value": 5}, "fastest-exfil-ms": {"value": 900}, "kills": {"value": 10},
+            "last-score": {"value": 4}, "match-won": {"value": 2, "current": 2}}})
+        self.report({"match-won": False, "fastest-exfil-ms": 800})
+        self.report({"match-won": True})
+        stats = self.ask("stats.get", {})[1]["stats"]
+        self.assertEqual((stats["match-won"], stats["fastest-exfil-ms"]), ({"value": 2, "current": 1}, {"value": 800}))
+        self.assertEqual(self.ask("stats.get", {}, player=2), ("ok", {"stats": {}}))
+
+    def test_a_losing_streak_has_a_value_of_zero_and_no_row(self):
+        self.assertEqual(self.report({"match-won": False})[1], {"stats": {"match-won": {"value": 0, "current": 0}}})
+        self.assertEqual(self.board("win-streak"), [])
+
+    def test_sums_stop_at_the_largest_safe_integer(self):
+        platform = mioti.LocalPlatform("ws://x", self.clock)
+        for _ in range(2):
+            platform.bridge(1, "s1", "stats.report", {"stats": {"total": mioti.MAX_SAFE}})
+        self.assertEqual(platform.bridge(1, "s1", "stats.get", {})[1]["stats"]["total"]["value"], mioti.MAX_SAFE)
+
+    def test_declared_boards_rank_both_ways(self):
+        self.report({"kills": 5, "fastest-exfil-ms": 9000}, player=1)
+        self.clock.now += 1
+        self.report({"kills": 9, "fastest-exfil-ms": 4000}, player=2)
+        self.clock.now += 1
+        self.report({"kills": 5, "fastest-exfil-ms": 9000}, player=3)
+        self.report({"kills": 0, "fastest-exfil-ms": 0}, player=4)
+        self.assertEqual(self.board("kills"), [(1, "Player 2", 9), (2, "Player 1", 5), (2, "Player 3", 5)])
+        # Lower first, and a player is on it from their first report, even at 0.
+        self.assertEqual(self.board("fastest-exfil"),
+                         [(1, "Player 4", 0), (2, "Player 2", 4000), (3, "Player 1", 9000), (3, "Player 3", 9000)])
+        self.assertEqual(self.board("fastest-exfil", limit=2), [(1, "Player 4", 0), (2, "Player 2", 4000)])
+        self.report({"fastest-exfil-ms": 10}, player=1)
+        self.assertEqual(self.board("fastest-exfil")[1], (2, "Player 1", 10))
+
+    def test_a_last_board_follows_the_stored_value(self):
+        self.report({"last-score": 8})
+        self.assertEqual(self.board("last"), [(1, "Player 1", 8)])
+        self.report({"last-score": 0})
+        self.assertEqual(self.board("last"), [])
+
+    def test_score_to_a_declared_board_is_refused(self):
+        self.assertEqual(self.ask("score", {"board": "kills", "score": 3}),
+                         ("error", {"code": "invalid", "message": "`kills` is fed by the stat `kills`; report stats instead."}))
+        self.assertEqual(self.ask("score", {"board": "main", "score": 3})[0], "ok")
+        self.assertEqual(self.board("main"), [(1, "Player 1", 3)])
+
+    def test_reports_are_checked_against_the_declaration_and_change_nothing_when_refused(self):
+        self.report({"kills": 1})
+        for stats, message in [
+            ({"kills": 41}, "`kills` is over its maximum of 40."),
+            ({"kills": True}, "`kills` takes a number, not true or false."),
+            ({"match-won": 1}, "`match-won` is a streak: report true or false."),
+            ({"kills": 1, "fastest-exfil-ms": 600001}, "`fastest-exfil-ms` is over its maximum of 600000."),
+        ]:
+            with self.subTest(stats=stats):
+                self.assertEqual(self.report(stats), ("error", {"code": "invalid", "message": message}))
+        self.assertEqual(self.report({"kills": 40})[1]["stats"]["kills"], {"value": 41})
+
+    def test_report_shapes(self):
+        many = {f"s{i}": 1 for i in range(17)}
+        for payload in ({}, {"stats": {}}, {"stats": many}, {"stats": []}, {"stats": {"kills": 1}, "x": 1},
+                        {"stats": {"Kills": 1}}, {"stats": {"kills": -1}}, {"stats": {"kills": 1.5}},
+                        {"stats": {"kills": mioti.MAX_SAFE + 1}}, {"stats": {"kills": "1"}}, {"stats": {"kills": None}}):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.ask("stats.report", payload)[1]["code"], "invalid")
+        self.assertEqual(self.ask("stats.report", {"stats": {f"s{i}": 1 for i in range(16)}})[0], "ok")
+        self.assertEqual(self.ask("stats.get", {"x": 1})[1]["code"], "invalid")
+        self.assertEqual(self.ask("stats.get", [])[1]["code"], "invalid")
+
+    def test_undeclared_stats_are_discovered_with_one_warning_each(self):
+        self.assertEqual(self.report({"exfils": 2, "flawless": True})[0], "ok")
+        self.report({"exfils": 3, "flawless": True})
+        self.assertEqual(self.ask("stats.get", {})[1]["stats"],
+                         {"exfils": {"value": 5}, "flawless": {"value": 2, "current": 2}})
+        out = self.out.getvalue()
+        self.assertEqual(out.count("Warning: the game reported `exfils`"), 1)
+        self.assertEqual(out.count("Warning: the game reported `flawless`"), 1)
+        self.assertIn('\n    "exfils": {"aggregate": "sum"}\n', out)
+        self.assertIn('\n    "flawless": {"aggregate": "streak"}\n', out)
+        # The first report fixed each one's type.
+        self.assertEqual(self.report({"exfils": True})[1]["message"], "`exfils` takes a number, not true or false.")
+        self.assertEqual(self.report({"flawless": 1})[1]["code"], "invalid")
+
+    def test_a_refused_report_warns_about_nothing(self):
+        self.assertEqual(self.report({"newstat": 1, "kills": 99})[0], "error")
+        self.assertEqual(self.out.getvalue(), "")
+        self.assertNotIn("newstat", self.ask("stats.get", {})[1]["stats"])
+
+    def test_without_a_declaration_every_stat_is_discovered(self):
+        platform = mioti.LocalPlatform("ws://x", self.clock)
+        self.assertEqual(platform.bridge(1, "s1", "stats.report", {"stats": {"kills": 3}}),
+                         ("ok", {"stats": {"kills": {"value": 3}}}))
+        self.assertEqual(platform.bridge(1, "s1", "score", {"board": "kills", "score": 3})[0], "ok")
+        self.assertIn("doesn't declare", self.out.getvalue())
+
+    def test_sessions_that_open_a_room_cant_report(self):
+        self.ask("multiplayer.config", {"version": 1})
+        self.assertEqual(self.report({"kills": 1}),
+                         ("error", {"code": "invalid", "message": "Peer-hosted sessions are unranked."}))
+        self.assertEqual(self.report({"kills": 1}, session="s2")[0], "ok")
+        self.assertEqual(self.ask("stats.get", {}), ("ok", {"stats": {"kills": {"value": 1}}}))
+
+    def test_room_results_are_not_supported(self):
+        for payload in ({"results": [{"seat": "host", "stats": {"kills": 1}}]}, {}, None):
+            self.assertEqual(self.ask("stats.reportRoom", payload),
+                             ("error", {"code": "not_supported", "message": "Room results aren't supported yet."}))
 
 
 def value_for_schema(value):
@@ -355,6 +513,33 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.post(f"/bridge?player=2&session={session}", {"type": "ready", "payload": {}},
                                    f"http://{self.game.host}")[0], 403)
         self.assertEqual(self.post(f"/bridge?player=9&session={session}", {"type": "ready", "payload": {}}, shell)[0], 404)
+
+    def test_preview_uses_the_builds_declaration(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        path = Path(temp.name) / "stats.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("index.html", "<p>game</p>")
+            z.writestr("mioti.json", json.dumps({"mioti": 1, "stats": {"fastest": {"aggregate": "min"}},
+                                                 "boards": [{"id": "fast", "stat": "fastest", "title": "Fast"}]}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            game, store, platform = mioti.serve(path, 960, 600)
+        self.addCleanup(mioti.stop, game, store)
+        session, shell = "00000000-0000-4000-8000-000000000000", f"http://{store.host}"
+        for value in (90, 30):
+            status, reply = self.post_to(store, f"/bridge?player=1&session={session}",
+                                         {"type": "stats.report", "payload": {"stats": {"fastest": value}}}, shell)
+        self.assertEqual((status, reply), (200, {"ok": {"stats": {"fastest": {"value": 30}}}}))
+        status, reply = self.post_to(store, f"/bridge?player=1&session={session}",
+                                     {"type": "score", "payload": {"board": "fast", "score": 1}}, shell)
+        self.assertEqual(reply["error"]["code"], "invalid")
+        self.assertEqual(platform.fed, {"fast": ("fastest", "lower")})
+
+    def post_to(self, store, path, body, origin):
+        request = urllib.request.Request(f"http://{store.host}{path}", data=json.dumps(body).encode(),
+                                         headers={"Origin": origin}, method="POST")
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read())
 
     def connect(self, origin):
         sock = socket.create_connection(("127.0.0.1", self.store.server_port), timeout=5)

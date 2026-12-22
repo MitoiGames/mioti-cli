@@ -7,6 +7,7 @@ credentials.
 ```sh
 mioti pack ./build/web My-Game-v1.zip               # zip a web export and check it
 mioti check My-Game-v1.zip                          # check an existing ZIP
+mioti check ./build/web                             # or a folder, as pack would ZIP it
 mioti preview My-Game-v1.zip --width 1280 --height 720
 ```
 
@@ -45,6 +46,46 @@ My-Game-v1.zip
 
 `pack` never overwrites an existing ZIP, and prints the new one's SHA-256.
 
+## Stats and leaderboards: `mioti.json`
+
+A game that reports stats declares them in a `mioti.json` at the ZIP's root, next to `index.html`.
+The game says what happened in a match; MIOTI adds it up and ranks the boards on the store page.
+
+```json
+{
+  "mioti": 1,
+  "stats": {
+    "kills":      { "aggregate": "sum", "maximum": 40 },
+    "match-won":  { "aggregate": "streak" },
+    "fastest-exfil-ms": { "aggregate": "min", "maximum": 600000 }
+  },
+  "boards": [
+    { "id": "win-streak", "stat": "match-won", "title": "Best win streak" },
+    { "id": "kills", "stat": "kills", "title": "Kills" },
+    { "id": "fastest-exfil", "stat": "fastest-exfil-ms", "title": "Fastest exfil", "format": "duration" }
+  ]
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| File | Up to 16 KiB of UTF-8 JSON |
+| `mioti` | `1` |
+| `stats` | 1 to 16 stats. IDs are 1 to 32 lowercase letters, digits or hyphens |
+| `aggregate` | `sum`, `max`, `min`, `last` or `streak`. A streak is reported as `true` or `false`, the others as whole numbers from 0 |
+| `maximum` | Optional, 1 to 9007199254740991: the largest value one report may carry. Not on a streak |
+| `boards` | Optional, up to 8, in the order the store page shows them. Each has a unique `id`, the `stat` that feeds it (one board per stat), a `title` of 1 to 40 characters without control characters, and an optional `format` of `number` or `duration` (milliseconds) |
+
+Boards rank higher values first, except `min` stats, which rank lower first. Fields that aren't in
+the table are refused inside a stat or a board, and only warned about at the top level, where later
+versions may add sections. Once a build has declared a stat, later builds can't change its
+aggregate: use a new stat ID.
+
+`check` stops on any broken rule and names the field, such as `stats.kills.aggregate`. MIOTI would
+publish that build with stats turned off. Without a `mioti.json`, `check` notes that the build has
+no stats. `pack` takes `mioti.json` from the export folder, or else from the folder you run it in,
+so the declaration can live in your project rather than the engine's export folder.
+
 ## What `check` enforces
 
 | Check | Rule |
@@ -56,8 +97,10 @@ My-Game-v1.zip
 | Paths | Relative UTF-8 paths with forward slashes, up to 900 bytes in total and 255 per part. No empty or dot parts, colons, control characters or backslashes. `.complete` is reserved |
 | Entries | Ordinary files and empty folders only: no links, special files, names that differ only in case, or files used as folders |
 | Entry page | The assets `index.html` references directly exist, with matching case, and use relative paths |
+| Stats | A root `mioti.json`, if there is one, follows [the rules above](#stats-and-leaderboards-miotijson) |
 
-`check` reads the ZIP's metadata, verifies CRCs, and reads the first 2 MiB of `index.html`. It can't
+`check` reads the ZIP's metadata, verifies CRCs, and reads the first 2 MiB of `index.html`. Given a
+folder, it ZIPs it the way `pack` does into a temporary file and checks that. It can't
 follow dynamic imports, CSS URLs or requests made at run time, and it isn't a malware scan. MIOTI scans
 every upload again.
 
@@ -69,7 +112,7 @@ MIOTI Play Shell, and the game's files get the same response headers, so a build
 on MIOTI. It isn't a security boundary for code you don't trust.
 
 The page also answers the SDK the way the Play Shell does, from memory: the player is signed in as
-"Player 1", and saves, scores, leaderboards and rooms work until you stop the server. Rooms go
+"Player 1", and saves, scores, leaderboards, stats and rooms work until you stop the server. Rooms go
 through a local room service with the same messages, limits and errors as MIOTI's. Peers connect
 directly on your machine; there's no relay.
 
@@ -87,6 +130,14 @@ the room as the next player. You can also open `?player=3` by hand.
 `share()` moves focus to that link. `inviteLink()` answers `null` in a preview, since MIOTI's links
 are `https://` and a preview has none to share. The page shows the last `setInputMode` value, and
 `ready()` includes the same device hint as the Play Shell.
+
+Stats follow the build's `mioti.json`: `stats.report` adds each stat up by its aggregate and moves
+the player on its board, `leaderboard` reads declared boards in their order, and `score` to a
+declared board is refused, as on MIOTI. A stat the file doesn't declare still works in the preview,
+as a `sum` or, for `true` and `false`, a `streak`, and the terminal prints the line to paste into
+`mioti.json` once per stat. MIOTI refuses undeclared stats. Like MIOTI, the preview refuses
+`stats.report` from a session that opened a room, and answers `stats.reportRoom` with
+`not_supported`.
 
 - Use `./assets/boat.png`, not `/assets/boat.png`, and match capitalisation. Check the browser's
   console and network panel for missing files and blocked requests.
