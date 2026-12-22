@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mioti"
+dynamic = ["version"]
+description = "Check, pack and preview browser game builds for MIOTI Games."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dependencies = []
+
+[project.urls]
+Source = "https://github.com/MitoiGames/mioti-cli"
+
+[project.scripts]
+mioti = "mioti:main"
+
+[tool.setuptools]
+py-modules = ["mioti"]
+
+[tool.setuptools.dynamic]
+version = { attr = "mioti.__version__" }

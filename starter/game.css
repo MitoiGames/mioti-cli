@@ -1,0 +1,12 @@
+* {box-sizing:border-box}
+body {margin:0; height:100dvh; display:flex; flex-direction:column; color:#fffaee; background:#052638; font:600 clamp(12px,2.4vw,20px) system-ui}
+header {display:flex; align-items:center; justify-content:space-between; padding:1em; gap:6px; font-variant-numeric:tabular-nums}
+header strong {color:#8df4da}
+main {position:relative; flex:1; display:grid; place-items:center; background:radial-gradient(ellipse at top,#11606d,transparent 80%),repeating-radial-gradient(ellipse at bottom,#ffffff0a 0 2px,transparent 3px 24px),#073449}
+section {text-align:center}
+h1 {margin:0; font:900 clamp(23px,6vw,60px)/1.1 system-ui; letter-spacing:-.05em}
+p {margin:.6em 0 1em; color:#b9eee5}
+button {font:inherit; cursor:pointer; min-height:44px; border:0; border-radius:40px; color:#002f39; background:#ffcf71; padding:.7em 2em; touch-action:manipulation}
+button:focus-visible {outline:3px solid white; outline-offset:3px}
+#beacon {position:absolute; padding:0; height:48px; width:48px; border:5px solid #fff8e8; background:radial-gradient(#fff 12%,#ffe48c 13% 45%,#ff723c 47%); box-shadow:0 0 0 7px #fff3,0 0 32px #ffbd56}
+@media(max-height:270px){header {padding:7px 12px} p {margin:5px 0 9px}}
