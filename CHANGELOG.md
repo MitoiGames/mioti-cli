@@ -3,6 +3,19 @@
 This project follows [semantic versioning](https://semver.org). Versions continue from the MIOTI
 upload kit, which was 0.2.0.
 
+## 0.5.0
+
+- Stats and declared leaderboards (MIOTI protocol revision 1.3.0). `check` and `pack` validate a
+  root `mioti.json` against MIOTI's rules and name each broken field; without one, `check` notes that
+  the build has no stats. `pack` takes `mioti.json` from the current folder when the export folder
+  has none.
+- `check` also takes an export folder, and checks it as `pack` would ZIP it.
+- `preview` answers `stats.report` and `stats.get` from the build's `mioti.json`, ranks declared
+  boards through `leaderboard` (lower first for `min` stats), refuses `score` to a declared board,
+  and answers `stats.reportRoom` with `not_supported`. Undeclared stats work in the preview with a
+  warning that prints the declaration to paste.
+- The vendored protocol schema is revision 1.3.0, from `@mioti/sdk` 0.4.0.
+
 ## 0.4.1
 
 - First public release. Release assets now carry GitHub build provenance attestations; check one with `gh attestation verify <file> -R MitoiGames/mioti-cli`. No code changes.

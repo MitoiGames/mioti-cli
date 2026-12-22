@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import stat
+import tempfile
 import threading
 import time
 import unicodedata
@@ -20,7 +21,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import webbrowser
 from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 GIB = 1 << 30
 PREFIX = "/builds/local/demo/"
 
@@ -153,6 +154,207 @@ def check_godot(z, assets, config):
     print(f"Godot web export: threads off, {executable}.wasm {assets[executable + '.wasm'].file_size:,} bytes.")
 
 
+# ---- mioti.json: the stats and leaderboards a build declares ----
+#
+# The rules are MIOTI's (mioti-player, .kiro/specs/stats/design.md, "The game file"). The platform
+# refuses a declaration that breaks one and runs the build with stats off, so `check` stops on it.
+
+STATS_FILE = "mioti.json"
+STATS_FILE_BYTES = 16 * 1024
+MAX_STATS = 16
+MAX_DECLARED_BOARDS = 8
+TITLE_UNITS = 40
+AGGREGATES = ("sum", "max", "min", "last", "streak")
+STAT_FIELDS = ("aggregate", "maximum")
+BOARD_FIELDS = ("id", "stat", "title", "format")
+BOARD_FORMATS = ("number", "duration")
+STAT_ID = re.compile(r"[a-z0-9-]{1,32}")
+
+
+class JSONObject(dict):
+    """A parsed JSON object that remembers the keys it was given more than once."""
+
+    def __init__(self, pairs):
+        super().__init__(pairs)
+        seen, self.repeated = set(), []
+        for key, _ in pairs:
+            if key in seen and key not in self.repeated:
+                self.repeated.append(key)
+            seen.add(key)
+
+
+def whole(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def no_constant(name):
+    raise ValueError(f"{name} isn't JSON")
+
+
+def unpaired_surrogate(value):
+    if isinstance(value, str):
+        return any("\ud800" <= c <= "\udfff" for c in value)
+    if isinstance(value, dict):
+        return any(unpaired_surrogate(k) or unpaired_surrogate(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(unpaired_surrogate(v) for v in value)
+    return False
+
+
+def read_declaration(data):
+    """Validates the bytes of a mioti.json.
+
+    Returns (declaration, errors, warnings). Each problem is (path, message), where the path is a
+    field such as `stats.kills.aggregate`, or `mioti.json` for the whole file. The declaration is
+    None when there are errors, or else {"stats": {id: {"aggregate", "maximum"}}, "boards": [{"id",
+    "stat", "title", "format"}]} with the defaults filled in.
+    """
+    errors, warnings = [], []
+    if len(data) > STATS_FILE_BYTES:
+        return None, [(STATS_FILE, f"is larger than 16 KiB ({STATS_FILE_BYTES:,} bytes)")], []
+    try:
+        root = json.loads(data.decode("utf-8"), object_pairs_hook=JSONObject, parse_constant=no_constant)
+    except UnicodeDecodeError:
+        return None, [(STATS_FILE, "isn't UTF-8 text")], []
+    except ValueError as error:
+        where = f" at line {error.lineno}, column {error.colno}" if hasattr(error, "lineno") else ""
+        return None, [(STATS_FILE, f"isn't valid JSON{where}")], []
+    if unpaired_surrogate(root):
+        return None, [(STATS_FILE, "isn't valid JSON: it has an unpaired surrogate escape")], []
+    if not isinstance(root, dict):
+        return None, [(STATS_FILE, "must hold a JSON object")], []
+
+    def field(parent, key):
+        return f"{parent}.{key}" if STAT_ID.fullmatch(key) else f"{parent}[{json.dumps(key)}]"
+
+    def repeated(path, value):
+        for key in value.repeated:
+            warnings.append((field(path, key) if path else key, "is given more than once: MIOTI reads the last one"))
+
+    repeated("", root)
+    for key in root:
+        if key not in ("mioti", "stats", "boards"):
+            warnings.append((key if STAT_ID.fullmatch(key) else json.dumps(key),
+                             "isn't a field this version of mioti knows, so MIOTI ignores it"))
+    if not (whole(root.get("mioti")) and root["mioti"] == 1):
+        errors.append(("mioti", "must be 1"))
+
+    stats, declared = root.get("stats"), {}
+    if stats is None:
+        errors.append(("stats", "is required"))
+    elif not isinstance(stats, dict):
+        errors.append(("stats", "must be an object"))
+    else:
+        repeated("stats", stats)
+        if not 1 <= len(stats) <= MAX_STATS:
+            errors.append(("stats", f"must have 1 to {MAX_STATS} entries"))
+        for sid, spec in stats.items():
+            path = field("stats", sid)
+            if not STAT_ID.fullmatch(sid):
+                errors.append((path, "isn't a valid stat ID: use 1 to 32 lowercase letters, digits or hyphens"))
+            if not isinstance(spec, dict):
+                errors.append((path, "must be an object"))
+                continue
+            repeated(path, spec)
+            for key in spec:
+                if key not in STAT_FIELDS:
+                    errors.append((field(path, key), "isn't a known field: a stat has aggregate and maximum"))
+            aggregate = spec.get("aggregate")
+            if "aggregate" not in spec:
+                errors.append((f"{path}.aggregate", "is required"))
+            elif aggregate not in AGGREGATES:
+                errors.append((f"{path}.aggregate", "must be sum, max, min, last or streak"))
+            maximum = spec.get("maximum", MAX_SAFE)
+            if "maximum" in spec and aggregate == "streak":
+                errors.append((f"{path}.maximum", "isn't allowed on a streak"))
+            elif not (whole(maximum) and 1 <= maximum <= MAX_SAFE):
+                errors.append((f"{path}.maximum", f"must be a whole number from 1 to {MAX_SAFE}"))
+            declared[sid] = {"aggregate": aggregate, "maximum": maximum}
+
+    boards, normal = root.get("boards", []), []
+    if not isinstance(boards, list):
+        errors.append(("boards", "must be an array"))
+        boards = []
+    elif len(boards) > MAX_DECLARED_BOARDS:
+        errors.append(("boards", f"must have at most {MAX_DECLARED_BOARDS} entries"))
+    ids, fed = set(), set()
+    for i, board in enumerate(boards):
+        path = f"boards[{i}]"
+        if not isinstance(board, dict):
+            errors.append((path, "must be an object"))
+            continue
+        repeated(path, board)
+        for key in board:
+            if key not in BOARD_FIELDS:
+                errors.append((field(path, key), "isn't a known field: a board has id, stat, title and format"))
+        bid, sid, title = board.get("id"), board.get("stat"), board.get("title")
+        if "id" not in board:
+            errors.append((f"{path}.id", "is required"))
+        elif not (isinstance(bid, str) and STAT_ID.fullmatch(bid)):
+            errors.append((f"{path}.id", "isn't a valid board ID: use 1 to 32 lowercase letters, digits or hyphens"))
+        elif bid in ids:
+            errors.append((f"{path}.id", f"`{bid}` is used by another board"))
+        else:
+            ids.add(bid)
+        if "stat" not in board:
+            errors.append((f"{path}.stat", "is required"))
+        elif not (isinstance(sid, str) and isinstance(stats, dict) and sid in stats):
+            errors.append((f"{path}.stat", "must be one of the stats declared in stats"))
+        elif sid in fed:
+            errors.append((f"{path}.stat", f"`{sid}` already feeds another board: each stat feeds at most one"))
+        else:
+            fed.add(sid)
+        if "title" not in board:
+            errors.append((f"{path}.title", "is required"))
+        elif not (isinstance(title, str) and 1 <= len(title.encode("utf-16-le")) // 2 <= TITLE_UNITS
+                  and not any(unicodedata.category(c) == "Cc" for c in title)):
+            errors.append((f"{path}.title", f"must be 1 to {TITLE_UNITS} characters, with no control characters"))
+        if board.get("format", "number") not in BOARD_FORMATS:
+            errors.append((f"{path}.format", "must be number or duration"))
+        normal.append({"id": bid, "stat": sid, "title": title, "format": board.get("format", "number")})
+    if errors:
+        return None, errors, warnings
+    return {"stats": declared, "boards": normal}, [], warnings
+
+
+def problem(kind, path, message):
+    return f"{kind}: {STATS_FILE} {message}" if path == STATS_FILE else f"{kind}: {STATS_FILE}: {path} {message}"
+
+
+def check_declaration(data, quiet=False):
+    """Prints a mioti.json's problems and fails on errors. Returns the declaration."""
+    declaration, errors, warnings = read_declaration(data)
+    for path, message in errors:
+        print(problem("Error", path, message))
+    if errors:
+        raise ValueError(f"{STATS_FILE} has {len(errors)} problem{'s' if len(errors) > 1 else ''}. Fix "
+                         f"{'them' if len(errors) > 1 else 'it'}, or remove {STATS_FILE} to publish without stats.")
+    if not quiet:
+        for path, message in warnings:
+            print(problem("Warning", path, message))
+        stats, boards = len(declaration["stats"]), len(declaration["boards"])
+        print(f"{STATS_FILE}: {stats} stat{'s' if stats != 1 else ''}, {boards} board{'s' if boards != 1 else ''}.")
+    return declaration
+
+
+def read_limited(stream):
+    """At most one byte past the mioti.json limit, so an oversized file is refused unread."""
+    return stream.read(STATS_FILE_BYTES + 1)
+
+
+def zip_declaration(z, assets, quiet=False):
+    """Checks the build's mioti.json. Returns its declaration, or None when it has none."""
+    if STATS_FILE not in assets:
+        if not quiet:
+            for name in assets:
+                if name.lower() == STATS_FILE:
+                    print(f"Warning: MIOTI reads only a lowercase {STATS_FILE} at the root. Rename {name}.")
+            print(f"No {STATS_FILE}: this build has no stats or declared leaderboards.")
+        return None
+    with z.open(assets[STATS_FILE]) as stream:
+        return check_declaration(read_limited(stream), quiet)
+
+
 def validate(z, archive_bytes):
     assets = archive_files(z, archive_bytes)
     require(z.testzip() is None, "ZIP integrity check failed")
@@ -168,13 +370,16 @@ def validate(z, archive_bytes):
         refs.warnings.add("Inline code or styles run on MIOTI today. Prefer bundled files where you can.")
     for warning in sorted(refs.warnings):
         print("Warning:", warning)
+    zip_declaration(z, assets)
     total = sum(entry.file_size for entry in assets.values())
     print(f"Checked {len(assets)} files, {total:,} expanded bytes. Local preflight only.")
     return assets
 
 
 def check(path):
-    require(path.suffix.lower() == ".zip", "Choose a .zip file")
+    if path.is_dir():
+        return check_folder(path)
+    require(path.suffix.lower() == ".zip", "Choose a .zip file or a folder")
     require(22 <= path.stat().st_size <= GIB, "ZIP must be 22 bytes to 1 GiB")
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -188,10 +393,9 @@ def check(path):
     return assets
 
 
-def pack(source, output, store=False):
+def collect(source):
+    """The files `pack` takes from an export folder, as (path, name) in ZIP order."""
     require(source.is_dir() and (source/"index.html").is_file(), "Select the folder containing index.html")
-    require(output.suffix.lower() == ".zip", "Output must end in .zip")
-    require(source.resolve() not in output.resolve().parents, "Write the ZIP outside the export folder")
     files, total = [], 0
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
@@ -208,14 +412,58 @@ def pack(source, output, store=False):
         total += size
         require(size <= GIB and total <= 2*GIB and len(files) < 10000, f"Size or entry limit at {relative}")
         files.append((path, relative.as_posix()))
+    return files
+
+
+def write_zip(files, stream, store):
+    method = ZIP_STORED if store else ZIP_DEFLATED
+    with ZipFile(stream, "w", method, compresslevel=9) as z:
+        for path, name in files:
+            z.write(path, name)
+    stream.flush()
+
+
+def check_folder(source):
+    """Checks an export folder as `pack` would ZIP it, without keeping the ZIP."""
+    files = collect(source)
+    if not any(name == STATS_FILE for _, name in files) and Path(STATS_FILE).is_file():
+        print(f"Note: `mioti pack` would add ./{STATS_FILE} from the current folder; this checks only {source}.")
+    with tempfile.TemporaryFile() as stream:
+        write_zip(files, stream, store=False)
+        size = stream.tell()
+        stream.seek(0)
+        with ZipFile(stream) as z:
+            assets = validate(z, size)
+    print(f"{source}  folder checked. Pack it to make the ZIP.")
+    return assets
+
+
+def pack(source, output, store=False):
+    require(source.is_dir() and (source/"index.html").is_file(), "Select the folder containing index.html")
+    require(output.suffix.lower() == ".zip", "Output must end in .zip")
+    require(source.resolve() not in output.resolve().parents, "Write the ZIP outside the export folder")
+    files = collect(source)
+    own = [name for _, name in files if name.lower() == STATS_FILE]
+    fallback = Path.cwd() / STATS_FILE
+    inside = source.resolve() in fallback.resolve().parents
+    if not own and not inside and (fallback.is_file() or fallback.is_symlink()):
+        # The declaration often lives beside the project, not in the engine's export folder.
+        require(not fallback.is_symlink(), f"Remove link {fallback}")
+        require(len(files) < 10000, f"Entry limit at {STATS_FILE}")
+        print(f"Including ./{STATS_FILE} from the current folder.")
+        files.append((fallback, STATS_FILE))
+        files.sort(key=lambda item: source / item[1])
+    elif own and own[0] != STATS_FILE and fallback.is_file():
+        raise ValueError(f"Rename {own[0]} to {STATS_FILE}, or remove it to use ./{STATS_FILE}: "
+                         f"MIOTI reads only a lowercase {STATS_FILE}")
+    declared = next((path for path, name in files if name == STATS_FILE), None)
+    if declared is not None:
+        with declared.open("rb") as stream:
+            check_declaration(read_limited(stream), quiet=True)
     # Exclusive creation keeps an existing build untouched, including on failure.
     with output.open("xb") as stream:
         try:
-            method = ZIP_STORED if store else ZIP_DEFLATED
-            with ZipFile(stream, "w", method, compresslevel=9) as z:
-                for path, name in files:
-                    z.write(path, name)
-            stream.flush()
+            write_zip(files, stream, store)
             return check(output)
         except BaseException:
             stream.close()
@@ -376,7 +624,8 @@ def serve(path, width, height):
     game.shell = f"http://{store.host}"
     game.page, game.assets, game.archive = None, assets, archive
     store.game_origin = f"http://{game.host}"
-    store.platform = LocalPlatform(f"ws://{store.host}/rooms")
+    declaration = zip_declaration(archive, assets, quiet=True)
+    store.platform = LocalPlatform(f"ws://{store.host}/rooms", declaration=declaration)
     store.page = f"""<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MIOTI local preview</title><link rel="icon" href="data:,">
 <style>body{{background:#071825;color:#cef6ed;font:16px system-ui;margin:2vw}}a{{color:#8fe3cf}}
@@ -385,7 +634,7 @@ main{{max-width:{width}px;margin:auto}}iframe{{width:100%;aspect-ratio:{width}/{
 <iframe title="Game" sandbox="{SANDBOX}" allow="{ALLOW}" referrerpolicy="no-referrer"
 src="http://{game.host}{PREFIX}index.html"></iframe>
 <p id="invite" hidden><a></a></p><p id="mode"></p>
-<p>Signed in as a local test player. Saves, scores and rooms last until you stop the server with Ctrl+C.
+<p>Signed in as a local test player. Saves, scores, stats and rooms last until you stop the server with Ctrl+C.
 Open <code>?player=2</code> in another tab to play as someone else.</p></main>
 <script>document.getElementById('who').textContent = 'Player ' + (new URLSearchParams(location.search).get('player') || '1');
 {SHELL_SCRIPT}</script>""".encode()
@@ -458,13 +707,20 @@ class BridgeError(Exception):
 class LocalPlatform:
     """The Play Shell's answers and the room service, for the players of one preview.
 
-    Player n (1 to 6) is signed in as "Player n". Saves and boards last while the preview runs.
+    Player n (1 to 6) is signed in as "Player n". Saves, stats and boards last while the preview
+    runs. `declaration` is the build's checked mioti.json (see read_declaration), or None.
     """
 
-    def __init__(self, signaling_url, clock=time.time):
+    def __init__(self, signaling_url, clock=time.time, declaration=None):
         self.signaling_url, self.clock = signaling_url, clock
         self.lock = threading.RLock()
         self.saves, self.boards, self.multiplayer = {}, {}, set()
+        self.declared = declaration["stats"] if declaration else {}
+        # Board ID -> (stat, order), and stat -> board ID, for the declared boards.
+        self.fed = {b["id"]: (b["stat"], "lower" if self.declared[b["stat"]]["aggregate"] == "min" else "higher")
+                    for b in (declaration["boards"] if declaration else [])}
+        self.board_of = {stat: board for board, (stat, _) in self.fed.items()}
+        self.stats, self.discovered = {}, {}
         self.invites, self.tickets, self.ticket_times = {}, {}, {}
         self.hosting, self.mode_times = {}, {}
         self.rooms, self.conns = {}, {}
@@ -483,6 +739,9 @@ class LocalPlatform:
                 return "error", result
 
     def _answer(self, player, session, kind, p):
+        if kind == "stats.reportRoom":
+            # In the protocol so games can write the call; MIOTI can't verify room results yet.
+            raise BridgeError("not_supported", "Room results aren't supported yet.")
         if not isinstance(p, dict):
             raise BridgeError("invalid", "Invalid request.")
         info = {"displayName": f"Player {player}"}
@@ -531,6 +790,12 @@ class LocalPlatform:
                 raise BridgeError("rate_limited", "Too many input mode changes.")
             self.mode_times[session] = times + [now]
             return None
+        if kind == "stats.report":
+            return self._report(player, playing, p)
+        if kind == "stats.get":
+            if p:
+                raise BridgeError("invalid", "Invalid request.")
+            return self._stats_result(player)
         saves = self.saves.setdefault(player, {})
         if kind in ("save", "load", "delete"):
             slot = p.get("slot")
@@ -569,6 +834,8 @@ class LocalPlatform:
             score = p.get("score")
             if not (isinstance(score, int) and not isinstance(score, bool) and 0 <= score <= MAX_SAFE):
                 raise BridgeError("invalid", "Invalid request.")
+            if board in self.fed:
+                raise BridgeError("invalid", f"`{board}` is fed by the stat `{self.fed[board][0]}`; report stats instead.")
             if playing:
                 raise BridgeError("invalid", "Peer-hosted sessions are unranked.")
             best = entries.get(player)
@@ -580,13 +847,82 @@ class LocalPlatform:
             limit = p.get("limit")
             if not (isinstance(limit, int) and not isinstance(limit, bool) and 1 <= limit <= 50):
                 raise BridgeError("invalid", "Invalid request.")
-            ranked = sorted(entries.items(), key=lambda e: (-e[1][0], e[1][1]))
+            lower = board in self.fed and self.fed[board][1] == "lower"
+            ranked = sorted(entries.items(), key=lambda e: (e[1][0] if lower else -e[1][0], e[1][1]))
             rows, rank = [], 0
             for i, (who, (score, at)) in enumerate(ranked[:limit]):
                 rank = rank if rows and rows[-1]["score"] == score else i + 1
                 rows.append({"rank": rank, "displayName": f"Player {who}", "score": score, "achievedAt": utc(at)})
             return rows
         raise BridgeError("invalid", "Unknown request.")
+
+    def _report(self, player, playing, p):
+        """`stats.report`: checks every stat against the declaration, then applies them all."""
+        stats = p.get("stats")
+        if list(p) != ["stats"] or not isinstance(stats, dict) or not 1 <= len(stats) <= MAX_STATS:
+            raise BridgeError("invalid", f"stats must have 1 to {MAX_STATS} entries.")
+        for sid, value in stats.items():
+            if not STAT_ID.fullmatch(sid):
+                raise BridgeError("invalid", "Stat IDs must match ^[a-z0-9-]{1,32}$.")
+            if not (isinstance(value, bool) or (whole(value) and 0 <= value <= MAX_SAFE)):
+                raise BridgeError("invalid", f"`{sid}` must be an integer from 0 to {MAX_SAFE} or a boolean.")
+        if playing:
+            raise BridgeError("invalid", "Peer-hosted sessions are unranked.")
+        new = {}
+        for sid, value in stats.items():
+            spec = self.declared.get(sid)
+            if spec is None:
+                # Discovery: the preview takes an undeclared stat, MIOTI won't. A boolean is a streak.
+                aggregate = self.discovered.get(sid, "streak" if isinstance(value, bool) else "sum")
+                spec, new[sid] = {"aggregate": aggregate, "maximum": MAX_SAFE}, aggregate
+            if spec["aggregate"] == "streak" and not isinstance(value, bool):
+                raise BridgeError("invalid", f"`{sid}` is a streak: report true or false.")
+            if spec["aggregate"] != "streak" and isinstance(value, bool):
+                raise BridgeError("invalid", f"`{sid}` takes a number, not true or false.")
+            if not isinstance(value, bool) and value > spec["maximum"]:
+                raise BridgeError("invalid", f"`{sid}` is over its maximum of {spec['maximum']}.")
+        for sid, aggregate in new.items():
+            if sid not in self.discovered:
+                self.discovered[sid] = aggregate
+                snippet = json.dumps({sid: {"aggregate": aggregate}})[1:-1]
+                how = ("counts it as a streak" if aggregate == "streak"
+                       else "adds it up as a sum (the aggregate can be sum, max, min or last)")
+                print(f"Warning: the game reported `{sid}`, which {STATS_FILE} doesn't declare. The preview {how}, "
+                      f"but MIOTI refuses undeclared stats. Declare it in \"stats\" in {STATS_FILE}:\n    {snippet}",
+                      flush=True)
+        record = self.stats.setdefault(player, {"values": {}, "current": {}})
+        values, current = record["values"], record["current"]
+        for sid, value in stats.items():
+            aggregate = (self.declared.get(sid) or {}).get("aggregate") or self.discovered[sid]
+            old = values.get(sid)
+            if aggregate == "sum":
+                value = min((old or 0) + value, MAX_SAFE)
+            elif aggregate == "max":
+                value = value if old is None else max(old, value)
+            elif aggregate == "min":
+                value = value if old is None else min(old, value)
+            elif aggregate == "streak":
+                current[sid] = current.get(sid, 0) + 1 if value else 0
+                value = max(old or 0, current[sid])
+            values[sid] = value
+            board = self.board_of.get(sid)
+            if board and value != old:
+                # A player is on a higher-first board once above 0, and on a lower-first one at once.
+                entries = self.boards.setdefault(board, {})
+                if self.fed[board][1] == "lower" or value > 0:
+                    entries[player] = (value, self.clock())
+                else:
+                    entries.pop(player, None)
+        return self._stats_result(player)
+
+    def _stats_result(self, player):
+        record = self.stats.get(player, {"values": {}, "current": {}})
+        result = {}
+        for sid in sorted(record["values"]):
+            result[sid] = {"value": record["values"][sid]}
+            if sid in record["current"]:
+                result[sid]["current"] = record["current"][sid]
+        return {"stats": result}
 
     def invite(self, session, code):
         """The shell page opened an invite link for `code`: the game reads it with `multiplayer.invite`."""
@@ -933,7 +1269,8 @@ def main():
     build.add_argument("--store", action="store_true", help="Skip compression for highly compressible data")
     build.add_argument("folder", type=Path)
     build.add_argument("zip", type=Path)
-    commands.add_parser("check", help="Check an existing build").add_argument("zip", type=Path)
+    commands.add_parser("check", help="Check a build ZIP or export folder").add_argument(
+        "zip", type=Path, metavar="zip_or_folder")
     run = commands.add_parser("preview", help="Serve your own trusted build on loopback")
     run.add_argument("zip", type=Path)
     run.add_argument("--width", type=int, default=960)
