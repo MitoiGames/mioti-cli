@@ -3,6 +3,10 @@
 This project follows [semantic versioning](https://semver.org). Versions continue from the MIOTI
 upload kit, which was 0.2.0.
 
+## 0.4.1
+
+- First public release. Release assets now carry GitHub build provenance attestations; check one with `gh attestation verify <file> -R MitoiGames/mioti-cli`. No code changes.
+
 ## 0.4.0
 
 - `preview` follows protocol schema revision 1.2.0 (`@mioti/sdk` 0.3.0): rooms send a roster of
