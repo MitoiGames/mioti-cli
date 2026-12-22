@@ -17,7 +17,7 @@ against `SHA256SUMS`, and run it with `python3 mioti.py â€¦` (`py -3 mioti.py â€
 the `mioti` command from the release's source:
 
 ```sh
-pipx install git+https://github.com/MitoiGames/mioti-cli@v0.4.0
+pipx install git+https://github.com/MitoiGames/mioti-cli@v0.4.1
 ```
 
 ## What a game ZIP holds

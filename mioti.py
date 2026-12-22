@@ -20,7 +20,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import webbrowser
 from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 GIB = 1 << 30
 PREFIX = "/builds/local/demo/"
 
