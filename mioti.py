@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""mioti: check, pack and preview browser game builds for MIOTI Games."""
+"""mioti: check, pack, preview and upload browser game builds for MIOTI Games."""
 import argparse
 import base64
 from bisect import bisect_left
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 from html.parser import HTMLParser
+import http.client
+import io
 import json
+import os
 import re
 import secrets
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -21,9 +25,16 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import webbrowser
 from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 GIB = 1 << 30
 PREFIX = "/builds/local/demo/"
+HTTP_TIMEOUT = 30
+MAX_API_RESPONSE = 1 << 20
+TOKEN = re.compile(r"mioti_dev_tok_[0-7][0-9A-HJKMNP-TV-Z]{25}_[A-Za-z0-9_-]{43}\Z")
+BUILD_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
+HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
+SECRET_TEXT = re.compile(r"mioti_dev_tok_[A-Za-z0-9_-]+")
+URL_TEXT = re.compile(r"https?://[^\s<>'\"]+")
 
 
 def require(condition, message):
@@ -469,6 +480,172 @@ def pack(source, output, store=False):
             stream.close()
             output.unlink()
             raise
+
+
+# ---- Developer uploads ----
+
+
+def redact(value):
+    """Keep credentials and upload locations out of every user-visible error."""
+    text = SECRET_TEXT.sub("[redacted]", str(value))
+    return URL_TEXT.sub("[redacted URL]", text)
+
+
+def credentials():
+    token = os.environ.get("MIOTI_TOKEN", "")
+    require(bool(TOKEN.fullmatch(token)), "MIOTI_TOKEN is missing or invalid")
+    raw = os.environ.get("MIOTI_API_URL", "")
+    require(raw != "", "MIOTI_API_URL is missing")
+    parts = urlsplit(raw)
+    require(parts.scheme in ("https", "http") and parts.netloc and parts.hostname,
+            "MIOTI_API_URL must be an HTTPS URL")
+    require(parts.username is None and parts.password is None and "?" not in raw and "#" not in raw,
+            "MIOTI_API_URL must not contain credentials, a query, or a fragment")
+    loopback = parts.hostname in ("localhost", "127.0.0.1", "::1")
+    require(parts.scheme == "https" or loopback,
+            "MIOTI_API_URL must use HTTPS (HTTP is allowed only on loopback)")
+    require(parts.path == "" or parts.path.startswith("/"), "MIOTI_API_URL has an invalid path")
+    base_path = parts.path.rstrip("/")
+    return token, parts, base_path
+
+
+def connection(parts):
+    cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    return cls(parts.hostname, parts.port, timeout=HTTP_TIMEOUT)
+
+
+def api_json(method, suffix, body=None):
+    """Make one API request. Callers decide whether a request is safe to repeat."""
+    token, parts, base_path = credentials()
+    data = None if body is None else json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Accept": "application/json",
+        "Authorization": "Bearer " + token,
+        "User-Agent": f"mioti/{__version__}",
+    }
+    if data is not None:
+        headers.update({"Content-Type": "application/json", "Content-Length": str(len(data))})
+    client = connection(parts)
+    try:
+        client.request(method, base_path + suffix, body=data, headers=headers)
+        response = client.getresponse()
+        payload = response.read(MAX_API_RESPONSE + 1)
+    except (OSError, http.client.HTTPException) as error:
+        raise RuntimeError("The MIOTI API could not be reached") from error
+    finally:
+        client.close()
+    require(not 300 <= response.status < 400, "The MIOTI API returned a redirect; redirects are refused")
+    require(200 <= response.status < 300, f"The MIOTI API returned HTTP {response.status}")
+    require(len(payload) <= MAX_API_RESPONSE, "The MIOTI API response is too large")
+    try:
+        value = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise ValueError("The MIOTI API returned invalid JSON") from error
+    require(isinstance(value, dict), "The MIOTI API returned an invalid response")
+    return value
+
+
+def file_digest(path):
+    digest, size = hashlib.sha256(), 0
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return size, digest.hexdigest()
+
+
+def upload_instruction(value):
+    build_id, upload = value.get("build_id"), value.get("upload")
+    require(isinstance(build_id, str) and BUILD_ID.fullmatch(build_id),
+            "The MIOTI API returned an invalid build ID")
+    require(isinstance(upload, dict), "The MIOTI API returned an invalid upload instruction")
+    url, method, headers = upload.get("url"), upload.get("method"), upload.get("headers")
+    require(isinstance(url, str), "The MIOTI API returned an invalid upload URL")
+    parts = urlsplit(url)
+    require(parts.scheme == "https" and parts.netloc and parts.hostname and parts.username is None
+            and parts.password is None and "#" not in url,
+            "The MIOTI API returned a non-HTTPS or invalid upload URL")
+    require(method == "PUT", "The MIOTI API returned an unsupported upload method")
+    require(isinstance(headers, dict), "The MIOTI API returned invalid upload headers")
+    clean = {}
+    forbidden = {"authorization", "proxy-authorization", "cookie", "host", "content-length",
+                 "transfer-encoding", "connection"}
+    for name, header_value in headers.items():
+        require(isinstance(name, str) and HEADER_NAME.fullmatch(name) and name.lower() not in forbidden,
+                "The MIOTI API returned an unsafe upload header")
+        require(isinstance(header_value, str) and "\r" not in header_value and "\n" not in header_value,
+                "The MIOTI API returned an unsafe upload header value")
+        require(name.lower() not in clean, "The MIOTI API returned duplicate upload headers")
+        clean[name.lower()] = (name, header_value)
+    return build_id, parts, [item for item in clean.values()]
+
+
+def stream_upload(path, parts, method, headers, size):
+    """Send the ZIP once, without carrying API credentials to the upload origin."""
+    client = connection(parts)
+    target = parts.path or "/"
+    if parts.query:
+        target += "?" + parts.query
+    try:
+        client.putrequest(method, target, skip_accept_encoding=True)
+        for name, value in headers:
+            client.putheader(name, value)
+        client.putheader("Content-Length", str(size))
+        client.endheaders()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                client.send(chunk)
+        response = client.getresponse()
+        response.read(MAX_API_RESPONSE + 1)
+    except (OSError, http.client.HTTPException) as error:
+        raise RuntimeError("The build upload failed") from error
+    finally:
+        client.close()
+    require(not 300 <= response.status < 400, "The upload origin returned a redirect; redirects are refused")
+    require(200 <= response.status < 300, f"The upload origin returned HTTP {response.status}")
+
+
+def upload(path, notes=None):
+    # A ZIP can contain credential-shaped names or URLs. Preserve check's useful output while
+    # applying the upload command's stricter rule that secrets and signed URLs never reach stdout.
+    checked = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(checked):
+            check(path)
+    finally:
+        print(redact(checked.getvalue()), end="")
+    size, digest = file_digest(path)
+    request = {"size_bytes": size, "sha256": digest}
+    if notes is not None:
+        request["notes"] = notes
+    value = api_json("POST", "/cli/v1/builds", request)
+    build_id, parts, headers = upload_instruction(value)
+    stream_upload(path, parts, "PUT", headers, size)
+    print(f"Build {redact(build_id)} uploaded.")
+    print(f"Check status: mioti status {redact(build_id)}")
+    return build_id
+
+
+def safe_status_text(value, field):
+    require(isinstance(value, str) and value and len(value) <= 500 and not any(
+        unicodedata.category(char) == "Cc" for char in value), f"The MIOTI API returned an invalid {field}")
+    return redact(value)
+
+
+def status(build_id):
+    require(bool(BUILD_ID.fullmatch(build_id)), "Build ID is invalid")
+    value = api_json("GET", "/cli/v1/builds/" + build_id)
+    returned = value.get("build_id", build_id)
+    require(returned == build_id, "The MIOTI API returned a different build ID")
+    phase = safe_status_text(value.get("phase"), "phase")
+    print(f"Build {redact(build_id)}: {phase}")
+    failure = value.get("failure")
+    if failure is not None:
+        require(isinstance(failure, dict), "The MIOTI API returned an invalid failure")
+        code = safe_status_text(failure.get("code"), "failure code")
+        message = safe_status_text(failure.get("message"), "failure message")
+        print(f"Failure: {code}: {message}")
+    return value
 
 
 # The MIME types MIOTI serves game files with.
@@ -996,13 +1173,22 @@ class LocalPlatform:
         if resume is not None and not (isinstance(resume, str) and SECRET.match(resume)):
             raise BridgeError("resume_denied", "")
         create = m["type"] == "create" and not resume
+        queue = m.get("queue")
+        if queue is not None and not (isinstance(queue, str) and BOARD.fullmatch(queue)):
+            raise BridgeError("invalid", "")
+        if create and queue is not None and (m.get("public") is not True or m.get("capacity") not in (2, 4)
+                                              or "maxPlayers" in m):
+            raise BridgeError("invalid", "")
+        if not create and queue is not None and (m.get("discover") is not True or m.get("code") is not None
+                                                  or m.get("room") is not None):
+            raise BridgeError("invalid", "")
         given = m.get("code", m.get("room"))
         if not create and given is not None and not isinstance(given, str):
             raise BridgeError("not_found", "")
         key = "".join(secrets.choice(ALPHABET) for _ in range(7)) if create else (given or "").strip().upper()
         if not key and not resume and m.get("discover") is True:
             open_rooms = [r for r in self.rooms.values() if self._alive(r) and r["public"] and not r["locked"]
-                          and r["seats"][0].get("conn") and len(self._live(r)) < r["max"]
+                          and r.get("queue") == queue and r["seats"][0].get("conn") and len(self._live(r)) < r["max"]
                           and not any(s["owner"] == player for s in r["seats"])]
             key = secrets.choice(open_rooms)["code"] if open_rooms else ""
         if not ROOM_CODE.match(key):
@@ -1010,8 +1196,10 @@ class LocalPlatform:
         if create:
             while key in self.rooms:
                 key = "".join(secrets.choice(ALPHABET) for _ in range(7))
-            room = {"code": key, "seats": [], "max": 6 if m.get("maxPlayers") == 6 else 4,
-                    "public": m.get("public") is True, "locked": False, "expires": self.clock() + ROOM_SECONDS}
+            room = {"code": key, "seats": [],
+                    "max": m["capacity"] if queue is not None else 6 if m.get("maxPlayers") == 6 else 4,
+                    "queue": queue, "public": m.get("public") is True, "locked": False, "full_sent": False,
+                    "expires": self.clock() + ROOM_SECONDS}
             self.rooms[key] = room
         else:
             room = self.rooms.get(key)
@@ -1056,6 +1244,10 @@ class LocalPlatform:
         elif host.get("conn"):
             notify(seat)
         self._roster(room)
+        if room.get("queue") is not None and len(self._live(room)) >= room["max"] and not room["full_sent"]:
+            room["locked"], room["full_sent"] = True, True
+            for member in room["seats"]:
+                self._post(member, {"type": "full"})
 
     def _roster(self, room):
         """Tells every connected member who is in the room, as MIOTI's room service does."""
@@ -1277,18 +1469,28 @@ def main():
     run.add_argument("--height", type=int, default=600)
     run.add_argument("--players", type=int, default=0, choices=range(1, MAX_PLAYERS + 1), metavar="N",
                      help=f"Open N tabs, each a different signed-in player (1 to {MAX_PLAYERS}), to test rooms")
+    send = commands.add_parser("upload", help="Check and upload a build ZIP")
+    send.add_argument("zip", type=Path)
+    send.add_argument("--notes", metavar="TEXT")
+    state = commands.add_parser("status", help="Show a build's processing status")
+    state.add_argument("build_id")
     args = parser.parse_args()
     try:
         if args.command == "pack":
             pack(args.folder, args.zip, args.store)
         elif args.command == "check":
             check(args.zip)
-        else:
+        elif args.command == "preview":
             preview(args.zip, args.width, args.height, args.players)
+        elif args.command == "upload":
+            upload(args.zip, args.notes)
+        else:
+            status(args.build_id)
     except KeyboardInterrupt:
         pass
     except (OSError, ValueError, BadZipFile, RuntimeError, EOFError) as error:
-        parser.exit(1, f"Check failed: {error}\n")
+        label = {"upload": "Upload", "status": "Status"}.get(args.command, "Check")
+        parser.exit(1, f"{label} failed: {redact(error)}\n")
 
 
 if __name__ == "__main__":

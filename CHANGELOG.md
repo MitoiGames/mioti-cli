@@ -3,6 +3,17 @@
 This project follows [semantic versioning](https://semver.org). Versions continue from the MIOTI
 upload kit, which was 0.2.0.
 
+## 0.6.0
+
+- `mioti upload <zip> [--notes TEXT]` checks the build locally, creates a build with its streamed
+  SHA-256 and byte count, and streams it to the API's HTTPS upload location. Build creation is never
+  retried and redirects are refused.
+- `mioti status <build-id>` reports one build's current processing phase or concise failure details
+  without polling.
+- Developer authentication comes only from `MIOTI_TOKEN`; the API origin comes from
+  `MIOTI_API_URL`. Tokens are never accepted on the command line, saved to disk, sent to the upload
+  origin, or printed. Token-shaped values and URLs are redacted from errors.
+
 ## 0.5.0
 
 - Stats and declared leaderboards (MIOTI protocol revision 1.3.0). `check` and `pack` validate a
