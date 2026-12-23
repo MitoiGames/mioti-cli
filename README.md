@@ -1,14 +1,16 @@
 # mioti
 
-Check, pack and preview browser game builds for [MIOTI Games](https://github.com/MitoiGames), before
-you upload them. One Python file, Python 3.9 or newer, no dependencies, no network calls and no
-credentials.
+Check, pack, preview and upload browser game builds for [MIOTI Games](https://github.com/MitoiGames).
+The command is one Python file, runs on Python 3.9 or newer, and has no dependencies. `check`, `pack`
+and `preview` stay local; `upload` and `status` connect only when you run them.
 
 ```sh
 mioti pack ./build/web My-Game-v1.zip               # zip a web export and check it
 mioti check My-Game-v1.zip                          # check an existing ZIP
 mioti check ./build/web                             # or a folder, as pack would ZIP it
 mioti preview My-Game-v1.zip --width 1280 --height 720
+mioti upload My-Game-v1.zip --notes "First playtest"
+mioti status <build-id>
 ```
 
 ## Install
@@ -103,6 +105,32 @@ so the declaration can live in your project rather than the engine's export fold
 folder, it ZIPs it the way `pack` does into a temporary file and checks that. It can't
 follow dynamic imports, CSS URLs or requests made at run time, and it isn't a malware scan. MIOTI scans
 every upload again.
+
+## Upload and status
+
+Create a developer token in MIOTI, then put it in the process environment. The command never accepts
+a token flag and never writes credentials to a configuration file:
+
+```sh
+export MIOTI_TOKEN='mioti_dev_tok_…'
+export MIOTI_API_URL='https://api.mioti.games'
+mioti upload My-Game-v1.zip --notes "First playtest"
+mioti status <build-id>
+```
+
+`upload` runs the same local checks as `mioti check` before it connects. It then calculates the ZIP's
+SHA-256 and byte count while reading the file, creates one build, and streams the ZIP to the HTTPS
+upload location MIOTI returns. It does not retry build creation, follow redirects, print signed upload
+URLs, or send `MIOTI_TOKEN` to the file host. If creation fails after the server accepts it, use the
+MIOTI developer site to check whether a build was created before trying again.
+
+`status` makes one request and prints the build's current processing phase and, for a failed build,
+the failure code and message. It does not poll. Both commands return exit status 0 on success, 1 on a
+validation, network, API, or upload failure, and 2 for invalid command-line arguments.
+
+`MIOTI_API_URL` must be HTTPS and cannot contain credentials, a query, or a fragment. Plain HTTP is
+accepted only for a loopback address such as `127.0.0.1`, for local API development and tests. Treat
+developer tokens as passwords. Remove them from shell history and rotate a token if it is exposed.
 
 ## Preview
 
