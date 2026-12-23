@@ -5,6 +5,8 @@ upload kit, which was 0.2.0.
 
 ## 0.6.0
 
+- Preview rooms support named matchmaking queues, 2/4-seat capacity and the authoritative `full` event from protocol 1.4.0.
+
 - `mioti upload <zip> [--notes TEXT]` checks the build locally, creates a build with its streamed
   SHA-256 and byte count, and streams it to the API's HTTPS upload location. Build creation is never
   retried and redirects are refused.

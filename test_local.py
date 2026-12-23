@@ -425,6 +425,24 @@ class RoomTests(unittest.TestCase):
         self.assertEqual(self.admit(2, discover=True).last()["error"], "not_found")
         self.assertNotEqual(private.last()["code"], code)
 
+    def test_named_queue_capacity_and_full(self):
+        host = self.admit(1, type="create", public=True, queue="casual-1v1", capacity=2)
+        code = host.last()["code"]
+        wrong = self.admit(2, discover=True, queue="ranked-1v1")
+        self.assertEqual(wrong.last()["error"], "not_found")
+        guest = self.admit(2, discover=True, queue="casual-1v1")
+        joined = next(message for message in guest.inbox if message["type"] == "room")
+        self.assertEqual(joined["code"], code)
+        self.assertEqual(host.last(), {"type": "full"})
+        self.assertEqual(guest.last(), {"type": "full"})
+        self.assertEqual(self.admit(3, code=code).last()["error"], "locked")
+        for message in [
+            {"type": "create", "public": False, "queue": "casual", "capacity": 2},
+            {"type": "create", "public": True, "queue": "Casual", "capacity": 2},
+            {"type": "create", "public": True, "queue": "casual", "capacity": 3},
+        ]:
+            self.assertEqual(self.admit(4, **message).last()["error"], "invalid")
+
     def test_leaving_resuming_and_closing(self):
         host = self.admit(1, type="create")
         code, host_resume = host.last()["code"], host.last()["resume"]
