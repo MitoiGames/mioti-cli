@@ -25,7 +25,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import webbrowser
 from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
-__version__ = "0.6.1"
+__version__ = "0.7.0"
 GIB = 1 << 30
 PREFIX = "/builds/local/demo/"
 HTTP_TIMEOUT = 30
@@ -136,8 +136,6 @@ def godot_config(page):
 
 def check_godot(z, assets, config):
     """Checks that a Godot web export can run on MIOTI, and says how to fix it when it can't."""
-    require(not config["threads"], "This Godot export needs threads, which MIOTI can't serve: games "
-            "aren't cross-origin isolated. In Project > Export > Web, turn off Thread Support and export again.")
     executable = config.get("executable")
     require(isinstance(executable, str) and executable, "The Godot loader names no executable. Export again.")
     parts = urlsplit(executable)
@@ -162,7 +160,8 @@ def check_godot(z, assets, config):
     elif re.search(rb"\bMioti\.", data):
         print("Warning: the game seems to call Mioti, but the MIOTI addon isn't in the export. Enable the "
               "addon under Project > Project Settings > Plugins and export again.")
-    print(f"Godot web export: threads off, {executable}.wasm {assets[executable + '.wasm'].file_size:,} bytes.")
+    threading = "on" if config["threads"] else "off"
+    print(f"Godot web export: threads {threading}, {executable}.wasm {assets[executable + '.wasm'].file_size:,} bytes.")
 
 
 # ---- mioti.json: the stats and leaderboards a build declares ----
@@ -675,12 +674,41 @@ def content_headers(name):
 
 # The game frame and response headers of the MIOTI Play Shell.
 SANDBOX = "allow-scripts allow-same-origin allow-pointer-lock"
-ALLOW = "autoplay; fullscreen; gamepad"
+ALLOW = "autoplay; fullscreen; gamepad; cross-origin-isolated"
+GAME_CSP = "; ".join([
+    "sandbox allow-scripts allow-same-origin allow-pointer-lock",
+    "default-src 'none'",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+    "worker-src 'self' blob:",
+    "connect-src 'self' {rooms}",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "media-src 'self' blob:",
+    "manifest-src 'self'",
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors {shell}",
+])
 GAME_HEADERS = {
-    "Content-Security-Policy": "frame-ancestors {shell}",
+    "Content-Security-Policy": GAME_CSP,
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Resource-Policy": "cross-origin",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+}
+SHELL_HEADERS = {
+    "Content-Security-Policy": "; ".join([
+        "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'",
+        "img-src data:", "frame-src {game}", "connect-src 'self'", "form-action 'none'",
+        "frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'",
+    ]),
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
 }
 
 
@@ -703,6 +731,8 @@ class LocalHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
+            for header, value in SHELL_HEADERS.items():
+                self.send_header(header, value.format(game=self.server.game_origin))
             self.end_headers()
             self.wfile.write(self.server.page)
             return
@@ -718,7 +748,7 @@ class LocalHandler(BaseHTTPRequestHandler):
         # The same headers as MIOTI's game hosts, so a build that runs here runs there. HSTS is left
         # out: loopback is plain HTTP.
         for header, value in GAME_HEADERS.items():
-            self.send_header(header, value.format(shell=self.server.shell))
+            self.send_header(header, value.format(shell=self.server.shell, rooms=self.server.rooms))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         with self.server.archive.open(entry) as src:
@@ -799,6 +829,7 @@ def serve(path, width, height):
         server.daemon_threads = True
         server.host = f"127.0.0.1:{server.server_port}"
     game.shell = f"http://{store.host}"
+    game.rooms = f"ws://{store.host}"
     game.page, game.assets, game.archive = None, assets, archive
     store.game_origin = f"http://{game.host}"
     declaration = zip_declaration(archive, assets, quiet=True)
