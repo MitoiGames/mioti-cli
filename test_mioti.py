@@ -306,10 +306,10 @@ class UploadTests(unittest.TestCase):
         self.assertIn("index.pck", mioti.pack(self.game, self.zip))
         self.assertIn("Godot web export: threads off", sys.stdout.getvalue())
 
-    def test_godot_threads_are_refused_with_the_fix(self):
+    def test_godot_threads_are_supported_by_isolated_hosts(self):
         self.godot(threads=True)
-        with self.assertRaisesRegex(ValueError, "turn off Thread Support"):
-            mioti.pack(self.game, self.zip)
+        self.assertIn("index.pck", mioti.pack(self.game, self.zip))
+        self.assertIn("Godot web export: threads on", sys.stdout.getvalue())
 
     def test_godot_missing_files_and_absolute_paths(self):
         for suffix in (".wasm", ".pck"):

@@ -39,9 +39,11 @@ My-Game-v1.zip
 ```
 
 - **HTML5:** ship the static web output. With a bundler, set a relative asset base such as `./`.
-- **Godot 4:** export for the Web with threads off. See [Godot web exports](godot/README.md).
+- **Godot 4:** export for the Web, with or without Thread Support. See [Godot web exports](godot/README.md).
 - **Unity and WebAssembly:** a Web or WebGL export with its launcher, loader, data and `.wasm` files.
-  Games aren't cross-origin isolated, so builds that need threads or `SharedArrayBuffer` won't run.
+  Hosted games and `mioti preview` are cross-origin isolated, so threaded WebAssembly and
+  `SharedArrayBuffer` are available. Bundle every script, worker, font, media file and other asset;
+  the hosted CSP blocks third-party CDNs, APIs, ads and trackers.
 - **Review the folder first.** Everything in the ZIP can reach players. Remove keys, credentials,
   source maps of private code, local saves and development files. `pack` skips desktop metadata and
   refuses some development files, but it can't find every secret.

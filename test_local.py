@@ -518,8 +518,17 @@ class ServerTests(unittest.TestCase):
     def test_page_and_bridge(self):
         with urllib.request.urlopen(f"http://{self.store.host}/?player=2", timeout=5) as response:
             page = response.read().decode()
+            self.assertEqual(response.headers["Cross-Origin-Opener-Policy"], "same-origin")
+            self.assertEqual(response.headers["Cross-Origin-Embedder-Policy"], "require-corp")
+        with urllib.request.urlopen(
+                f"http://{self.game.host}{mioti.PREFIX}index.html", timeout=5) as response:
+            self.assertEqual(response.headers["Cross-Origin-Resource-Policy"], "cross-origin")
+            self.assertEqual(response.headers["Cross-Origin-Embedder-Policy"], "require-corp")
+            self.assertIn(f"connect-src 'self' ws://{self.store.host}",
+                          response.headers["Content-Security-Policy"])
         self.assertIn(f'src="http://{self.game.host}{mioti.PREFIX}index.html"', page)
         self.assertIn(f'sandbox="{mioti.SANDBOX}"', page)
+        self.assertIn(f'allow="{mioti.ALLOW}"', page)
         session = "00000000-0000-4000-8000-000000000000"
         shell = f"http://{self.store.host}"
         status, reply = self.post(f"/bridge?player=2&session={session}",

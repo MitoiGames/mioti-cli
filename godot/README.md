@@ -1,8 +1,8 @@
 # Godot web exports for MIOTI
 
-MIOTI runs Godot 4 web exports in a sandboxed frame on its own origin. That origin isn't
-cross-origin isolated, so **exports must not use threads**. Everything else is a normal Godot web
-export.
+MIOTI runs Godot 4 web exports in a sandboxed, cross-origin-isolated frame on each game's own
+origin. Threaded and non-threaded exports are supported; every network-loaded resource must be
+bundled with the game.
 
 ## Set up once
 
@@ -13,7 +13,8 @@ export.
 3. **Texture compression:** *Project Settings → Rendering → Textures → VRAM Compression → Import
    ETC2 ASTC* = on. Godot refuses web exports without it.
 4. **Export preset:** copy [`export_presets.cfg`](export_presets.cfg) into your project folder, or
-   add a Web preset with *Thread Support* off and both VRAM compression options on. The [MIOTI Godot addon](https://github.com/MitoiGames/mioti-godot) adds the MIOTI calls.
+   add a Web preset with both VRAM compression options on. Thread Support may be on or off. The
+   [MIOTI Godot addon](https://github.com/MitoiGames/mioti-godot) adds the MIOTI calls.
 
 ## Every build
 
@@ -23,10 +24,10 @@ mioti pack build/web My-Game.zip
 mioti preview My-Game.zip --width 1280 --height 720
 ```
 
-`pack` and `check` recognise a Godot export, and stop with the fix when it needs threads, misses its
-`.wasm` or `.pck`, or loads files from an absolute path. They also say whether the MIOTI addon is in
-the export. `preview` serves the build with the same frame and headers as the MIOTI player, so a
-build that runs there runs on MIOTI.
+`pack` and `check` recognise a Godot export and stop with the fix when it misses its `.wasm` or
+`.pck`, or loads files from an absolute path. They report whether Thread Support is on and whether
+the MIOTI addon is in the export. `preview` serves the build with the same frame and headers as the
+MIOTI player, so a build that runs there runs on MIOTI.
 
 ## Notes
 
