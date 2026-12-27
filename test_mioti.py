@@ -84,6 +84,21 @@ class DeclarationTests(unittest.TestCase):
                     root["mioti"] = value
                 self.assertProblem(root, "mioti", "must be 1")
 
+    def test_build_capabilities_are_strict_and_can_stand_without_stats(self):
+        capability = {"online_multiplayer": {"protocol": 1, "max_players": 6}}
+        declaration, errors, warnings = self.read({"mioti": 1, "capabilities": capability})
+        self.assertEqual((errors, warnings), ([], []))
+        self.assertEqual(declaration, {"capabilities": capability, "stats": {}, "boards": []})
+        for value, path in [
+            ({"online_multiplayer": {"protocol": 2, "max_players": 6}}, "capabilities.online_multiplayer.protocol"),
+            ({"online_multiplayer": {"protocol": 1, "max_players": 8}}, "capabilities.online_multiplayer.max_players"),
+            ({"online_multiplayer": {"protocol": 1, "max_players": 6, "other": True}}, "capabilities.online_multiplayer.other"),
+            ({"unknown": {}}, "capabilities.unknown"),
+            ([], "capabilities"),
+        ]:
+            with self.subTest(value=value):
+                self.assertProblem({"mioti": 1, "capabilities": value}, path)
+
     def test_stats_object_and_entry_count(self):
         self.assertProblem({"mioti": 1}, "stats", "is required")
         self.assertProblem({"mioti": 1, "stats": []}, "stats", "must be an object")
@@ -341,7 +356,7 @@ class UploadTests(unittest.TestCase):
     def test_pack_includes_the_folders_mioti_json(self):
         (self.game/"mioti.json").write_text(json.dumps(EXFIL))
         self.assertIn("mioti.json", mioti.pack(self.game, self.zip))
-        self.assertIn("mioti.json: 5 stats, 4 boards.", sys.stdout.getvalue())
+        self.assertIn("mioti.json: 5 stats, 4 boards, no capabilities.", sys.stdout.getvalue())
 
     def in_folder(self, folder):
         cwd = os.getcwd()
@@ -412,7 +427,7 @@ class UploadTests(unittest.TestCase):
         with zipfile.ZipFile(self.zip, "w") as z:
             z.writestr("index.html", "ok")
         mioti.check(self.zip)
-        self.assertIn("No mioti.json: this build has no stats", sys.stdout.getvalue())
+        self.assertIn("No mioti.json: this build requests no platform capabilities", sys.stdout.getvalue())
         self.setUp()
         with zipfile.ZipFile(self.zip, "w") as z:
             z.writestr("index.html", "ok")
@@ -420,7 +435,7 @@ class UploadTests(unittest.TestCase):
         mioti.check(self.zip)
         out = sys.stdout.getvalue()
         self.assertIn("Warning: mioti.json: achievements isn't a field", out)
-        self.assertIn("mioti.json: 5 stats, 4 boards.", out)
+        self.assertIn("mioti.json: 5 stats, 4 boards, no capabilities.", out)
         self.setUp()
         with zipfile.ZipFile(self.zip, "w") as z:
             z.writestr("index.html", "ok")
