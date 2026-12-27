@@ -50,14 +50,18 @@ My-Game-v1.zip
 
 `pack` never overwrites an existing ZIP, and prints the new one's SHA-256.
 
-## Stats and leaderboards: `mioti.json`
+## Build capabilities, stats and leaderboards: `mioti.json`
 
-A game that reports stats declares them in a `mioti.json` at the ZIP's root, next to `index.html`.
-The game says what happened in a match; MIOTI adds it up and ranks the boards on the store page.
+A game requests platform capabilities and declares stats in a `mioti.json` at the ZIP's root, next
+to `index.html`. Local checks validate requests, but only MIOTI's upload scanner grants capabilities
+for an exact immutable build.
 
 ```json
 {
   "mioti": 1,
+  "capabilities": {
+    "online_multiplayer": { "protocol": 1, "max_players": 6 }
+  },
   "stats": {
     "kills":      { "aggregate": "sum", "maximum": 40 },
     "match-won":  { "aggregate": "streak" },
@@ -75,10 +79,15 @@ The game says what happened in a match; MIOTI adds it up and ranks the boards on
 | --- | --- |
 | File | Up to 16 KiB of UTF-8 JSON |
 | `mioti` | `1` |
-| `stats` | 1 to 16 stats. IDs are 1 to 32 lowercase letters, digits or hyphens |
+| `capabilities` | Optional capability requests. `online_multiplayer` requires `protocol: 1` and `max_players: 4` or `6` |
+| `stats` | Required unless at least one capability is requested. 1 to 16 stats. IDs are 1 to 32 lowercase letters, digits or hyphens |
 | `aggregate` | `sum`, `max`, `min`, `last` or `streak`. A streak is reported as `true` or `false`, the others as whole numbers from 0 |
 | `maximum` | Optional, 1 to 9007199254740991: the largest value one report may carry. Not on a streak |
 | `boards` | Optional, up to 8, in the order the store page shows them. Each has a unique `id`, the `stat` that feeds it (one board per stat), a `title` of 1 to 40 characters without control characters, and an optional `format` of `number` or `duration` (milliseconds) |
+
+Capability requests are not permissions. The upload scanner validates the archived declaration and
+records the granted values against that build ID. Changing a request requires a new build. Listing
+tags do not grant capabilities.
 
 Boards rank higher values first, except `min` stats, which rank lower first. Fields that aren't in
 the table are refused inside a stat or a board, and only warned about at the top level, where later
@@ -86,8 +95,8 @@ versions may add sections. Once a build has declared a stat, later builds can't 
 aggregate: use a new stat ID.
 
 `check` stops on any broken rule and names the field, such as `stats.kills.aggregate`. MIOTI would
-publish that build with stats turned off. Without a `mioti.json`, `check` notes that the build has
-no stats. `pack` takes `mioti.json` from the export folder, or else from the folder you run it in,
+publish that build without the affected platform features. Without a `mioti.json`, `check` notes that
+the build has no declared platform features. `pack` takes `mioti.json` from the export folder, or else from the folder you run it in,
 so the declaration can live in your project rather than the engine's export folder.
 
 ## What `check` enforces
@@ -101,7 +110,7 @@ so the declaration can live in your project rather than the engine's export fold
 | Paths | Relative UTF-8 paths with forward slashes, up to 900 bytes in total and 255 per part. No empty or dot parts, colons, control characters or backslashes. `.complete` is reserved |
 | Entries | Ordinary files and empty folders only: no links, special files, names that differ only in case, or files used as folders |
 | Entry page | The assets `index.html` references directly exist, with matching case, and use relative paths |
-| Stats | A root `mioti.json`, if there is one, follows [the rules above](#stats-and-leaderboards-miotijson) |
+| Manifest | A root `mioti.json`, if there is one, follows [the rules above](#build-capabilities-stats-and-leaderboards-miotijson) |
 
 `check` reads the ZIP's metadata, verifies CRCs, and reads the first 2 MiB of `index.html`. Given a
 folder, it ZIPs it the way `pack` does into a temporary file and checks that. It can't

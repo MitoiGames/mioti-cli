@@ -25,7 +25,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import webbrowser
 from zipfile import BadZipFile, ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 GIB = 1 << 30
 PREFIX = "/builds/local/demo/"
 HTTP_TIMEOUT = 30
@@ -216,8 +216,8 @@ def read_declaration(data):
 
     Returns (declaration, errors, warnings). Each problem is (path, message), where the path is a
     field such as `stats.kills.aggregate`, or `mioti.json` for the whole file. The declaration is
-    None when there are errors, or else {"stats": {id: {"aggregate", "maximum"}}, "boards": [{"id",
-    "stat", "title", "format"}]} with the defaults filled in.
+    None when there are errors, or else {"capabilities": {...}, "stats": {id: {"aggregate", "maximum"}},
+    "boards": [{"id", "stat", "title", "format"}]} with defaults filled in.
     """
     errors, warnings = [], []
     if len(data) > STATS_FILE_BYTES:
@@ -243,15 +243,42 @@ def read_declaration(data):
 
     repeated("", root)
     for key in root:
-        if key not in ("mioti", "stats", "boards"):
+        if key not in ("mioti", "stats", "boards", "capabilities"):
             warnings.append((key if STAT_ID.fullmatch(key) else json.dumps(key),
                              "isn't a field this version of mioti knows, so MIOTI ignores it"))
     if not (whole(root.get("mioti")) and root["mioti"] == 1):
         errors.append(("mioti", "must be 1"))
 
+    requested, capabilities = root.get("capabilities", JSONObject([])), {}
+    if not isinstance(requested, dict):
+        errors.append(("capabilities", "must be an object"))
+        requested = {}
+    else:
+        repeated("capabilities", requested)
+    for capability in requested:
+        if capability != "online_multiplayer":
+            errors.append((field("capabilities", capability), "isn't a capability this version of MIOTI can grant"))
+    online = requested.get("online_multiplayer")
+    if online is not None:
+        path = "capabilities.online_multiplayer"
+        if not isinstance(online, dict):
+            errors.append((path, "must be an object"))
+        else:
+            repeated(path, online)
+            for key in online:
+                if key not in ("protocol", "max_players"):
+                    errors.append((field(path, key), "isn't a known field: online multiplayer has protocol and max_players"))
+            protocol, players = online.get("protocol"), online.get("max_players")
+            if not (whole(protocol) and protocol == 1):
+                errors.append((f"{path}.protocol", "must be 1"))
+            if not (whole(players) and players in (4, 6)):
+                errors.append((f"{path}.max_players", "must be 4 or 6"))
+            capabilities["online_multiplayer"] = {"protocol": protocol, "max_players": players}
+
     stats, declared = root.get("stats"), {}
     if stats is None:
-        errors.append(("stats", "is required"))
+        if not requested:
+            errors.append(("stats", "is required when no capabilities are declared"))
     elif not isinstance(stats, dict):
         errors.append(("stats", "must be an object"))
     else:
@@ -324,7 +351,7 @@ def read_declaration(data):
         normal.append({"id": bid, "stat": sid, "title": title, "format": board.get("format", "number")})
     if errors:
         return None, errors, warnings
-    return {"stats": declared, "boards": normal}, [], warnings
+    return {"capabilities": capabilities, "stats": declared, "boards": normal}, [], warnings
 
 
 def problem(kind, path, message):
@@ -338,12 +365,13 @@ def check_declaration(data, quiet=False):
         print(problem("Error", path, message))
     if errors:
         raise ValueError(f"{STATS_FILE} has {len(errors)} problem{'s' if len(errors) > 1 else ''}. Fix "
-                         f"{'them' if len(errors) > 1 else 'it'}, or remove {STATS_FILE} to publish without stats.")
+                         f"{'them' if len(errors) > 1 else 'it'}, or remove {STATS_FILE} to publish without declared platform features.")
     if not quiet:
         for path, message in warnings:
             print(problem("Warning", path, message))
         stats, boards = len(declaration["stats"]), len(declaration["boards"])
-        print(f"{STATS_FILE}: {stats} stat{'s' if stats != 1 else ''}, {boards} board{'s' if boards != 1 else ''}.")
+        grants = ", ".join(declaration["capabilities"]) or "no capabilities"
+        print(f"{STATS_FILE}: {stats} stat{'s' if stats != 1 else ''}, {boards} board{'s' if boards != 1 else ''}, {grants}.")
     return declaration
 
 
@@ -359,7 +387,7 @@ def zip_declaration(z, assets, quiet=False):
             for name in assets:
                 if name.lower() == STATS_FILE:
                     print(f"Warning: MIOTI reads only a lowercase {STATS_FILE} at the root. Rename {name}.")
-            print(f"No {STATS_FILE}: this build has no stats or declared leaderboards.")
+            print(f"No {STATS_FILE}: this build requests no platform capabilities and declares no stats or leaderboards.")
         return None
     with z.open(assets[STATS_FILE]) as stream:
         return check_declaration(read_limited(stream), quiet)
