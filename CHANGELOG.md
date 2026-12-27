@@ -3,6 +3,19 @@
 This project follows [semantic versioning](https://semver.org). Versions continue from the MIOTI
 upload kit, which was 0.2.0.
 
+## 0.8.0
+
+- `mioti.json` can request an `online_multiplayer` build capability with protocol revision 1 and a
+  four- or six-player maximum. `check`, `pack`, and `upload` validate the request locally; only
+  MIOTI's upload scanner grants it to the immutable build.
+- A capability-only `mioti.json` no longer needs a dummy stats declaration.
+- Local output distinguishes capability requests from stats and leaderboards.
+
+## 0.7.0
+
+- Local game previews use the same cross-origin isolation headers as hosted games, allowing
+  threaded WebAssembly builds to exercise `SharedArrayBuffer` before upload.
+
 ## 0.6.1
 
 - Preview rooms support named matchmaking queues, 2/4-seat capacity and the authoritative `full` event from protocol 1.4.0.
